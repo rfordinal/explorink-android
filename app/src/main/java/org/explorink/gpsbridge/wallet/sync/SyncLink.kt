@@ -44,6 +44,9 @@ class SyncLink(
     private var onPaired: ((String?) -> Unit)? = null
     private var timeout: WalletBleTransport.Scheduler.Cancellable? = null
 
+    /** Called once each time a live session (handshake, open or pairing) ends. */
+    var onClosed: (() -> Unit)? = null
+
     /** Where opened status lines go while a sync session is up: the transport. */
     var lineListener: ((String) -> Unit)? = null
 
@@ -236,6 +239,7 @@ class SyncLink(
         clearTimeout()
         val h = onHandshake
         val p = onPaired
+        val wasActive = active
         session?.close()
         session = null
         onHandshake = null
@@ -243,6 +247,7 @@ class SyncLink(
         state = if (state == State.IDLE) State.IDLE else State.CLOSED
         h?.invoke(reason)
         p?.invoke(reason)
+        if (wasActive) onClosed?.invoke()
     }
 
     private fun finishHandshake(err: String?) {

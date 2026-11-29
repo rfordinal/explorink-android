@@ -1127,6 +1127,7 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
         pointSync.phase != PointSync.Phase.IDLE -> "pins are being sent to the device"
         freshness.phase != FreshnessChecker.Phase.IDLE -> "a map freshness check is running"
         outboxController.busy -> "map squares are being sent to the device"
+        pins.busy -> "a pin command is waiting for the device"
         else -> null
     }
 
@@ -1165,7 +1166,13 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
         scheduler: org.explorink.gpsbridge.wallet.WalletBleTransport.Scheduler,
     ): org.explorink.gpsbridge.wallet.sync.SyncLink =
         walletSync ?: org.explorink.gpsbridge.wallet.sync.SyncLink(walletFrameSink(), scheduler)
-            .also { walletSync = it }
+            .also { link ->
+                walletSync = link
+                // Everything that waited behind the session (the outbox, a
+                // deferred ask, a queued route) gets its turn when it ends.
+                // Posted, not called: close() runs inside status-line handling.
+                link.onClosed = { main.post { onChannelFree() } }
+            }
 
     /** The link if one was ever made, without making one. For teardown. */
     fun walletSyncLinkOrNull(): org.explorink.gpsbridge.wallet.sync.SyncLink? = walletSync
@@ -1293,7 +1300,8 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
         // A sealed wallet session owns the status line; a push under it would
         // never hear its verdict. The next check finds the same tiles again.
         if (walletSync?.active == true) {
-            addTileLine("${tiles.size} ${squares(tiles.size)} out of date -- after the wallet sync")
+            addTileLine("${tiles.size} ${squares(tiles.size)} out of date -- skipped during a wallet " +
+                "sync; the next check finds them again")
             return
         }
         addTileLine("${tiles.size} ${squares(tiles.size)} out of date -- sending new ones")

@@ -412,3 +412,32 @@ class SyncLinkInjectionHostTest {
         }
     }
 }
+
+/** The service frees the channel when a session ends, and only then. */
+class SyncLinkClosedHookTest {
+    private val scheduler = object : WalletBleTransport.Scheduler {
+        override fun postDelayed(delayMs: Long, action: () -> Unit) =
+            object : WalletBleTransport.Scheduler.Cancellable {
+                override fun cancel() {}
+            }
+    }
+    private val sink = object : WalletBleTransport.FrameSink {
+        override fun maxChunkPayload() = TransferFrames.maxChunkPayload(247)
+        override fun isConnected() = true
+        override fun sendFrame(frame: ByteArray, done: (Boolean, String?) -> Unit) = done(true, null)
+    }
+
+    @Test
+    fun firesOncePerLiveSession() {
+        val link = SyncLink(sink, scheduler)
+        var closed = 0
+        link.onClosed = { closed++ }
+        link.close()
+        assertEquals(0, closed)
+        link.open(ByteArray(32) { 1 }, X25519.publicKey(ByteArray(32) { 7 })) {}
+        link.onStatusLine("ERR not accepted")
+        assertEquals(1, closed)
+        link.close()
+        assertEquals(1, closed)
+    }
+}
