@@ -171,9 +171,9 @@ class NoiseInitiator(
         val ePub = c.publicKey(e)
         mixHash(ePub)
         if (pskMode) mixKey(ePub)
-        mixKey(c.dh(e, remoteStatic))
+        mixKeyWiping(c.dh(e, remoteStatic))
         val sEnc = encryptAndHash(c.publicKey(staticPrivate))
-        mixKey(c.dh(staticPrivate, remoteStatic))
+        mixKeyWiping(c.dh(staticPrivate, remoteStatic))
         val pEnc = encryptAndHash(payload)
         return ePub + sEnc + pEnc
     }
@@ -191,8 +191,8 @@ class NoiseInitiator(
         mixHash(re)
         if (pskMode) mixKey(re)
         try {
-            mixKey(c.dh(e, re))
-            mixKey(c.dh(staticPrivate, re))
+            mixKeyWiping(c.dh(e, re))
+            mixKeyWiping(c.dh(staticPrivate, re))
         } catch (x: IllegalArgumentException) {
             return null
         }
@@ -232,15 +232,28 @@ class NoiseInitiator(
         h = c.sha256(h + data)
     }
 
+    // The chaining key and the key it replaces are overwritten, not dropped for
+    // the collector: they are secrets, and a heap dump should not hold the
+    // handshake's history.
     private fun mixKey(ikm: ByteArray) {
         val (newCk, tempK) = hkdf(ck, ikm, 2)
+        ck.fill(0)
+        k?.fill(0)
         ck = newCk
         k = tempK
         n = 0
     }
 
+    /** [mixKey] on a DH output, which is a secret too and is overwritten after. */
+    private fun mixKeyWiping(dhOut: ByteArray) {
+        mixKey(dhOut)
+        dhOut.fill(0)
+    }
+
     private fun mixKeyAndHash(ikm: ByteArray) {
         val out = hkdf(ck, ikm, 3)
+        ck.fill(0)
+        k?.fill(0)
         ck = out[0]
         mixHash(out[1])
         k = out[2]

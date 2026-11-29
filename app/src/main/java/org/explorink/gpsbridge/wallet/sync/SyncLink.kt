@@ -154,18 +154,29 @@ class SyncLink(
                 }
             }
             State.PAIRING_CONFIRM -> {
+                // Same filter as the handshake: the answer is a sealed line or a
+                // plain refusal. A stray plain line is not it, and ending the
+                // pairing on one could strand a pairing the device already stored.
+                if (!line.startsWith("NXS ") && !line.startsWith("ERR ")) return true
                 val text = s.openLine(line)
                 finishPairing(if (line.startsWith("NXS ") && text == "OK paired") null else text)
             }
             State.OPEN -> {
                 val text = s.openLine(line)
-                lineListener?.invoke(text)
                 // A line that does not open, or one the device would never send
                 // in the clear, means the session is over on its side or is under
-                // attack on this one. Either way it carries nothing further.
+                // attack on this one. Either way it carries nothing further, and
+                // it is closed **before** the transport hears it: the transport
+                // answers an ERR by starting the next file at once, and that frame
+                // must find the sink disconnected, not be sealed under a session
+                // about to be wiped (review round 2, 2026-11-29).
                 if (text == SyncSession.NOT_OPENED || text == SyncSession.UNSEALED ||
                     text == "ERR no session" || text == "ERR bad sealed frame") {
-                    close()
+                    val listener = lineListener
+                    close("session ended: $text")
+                    listener?.invoke(text)
+                } else {
+                    lineListener?.invoke(text)
                 }
             }
             else -> return false

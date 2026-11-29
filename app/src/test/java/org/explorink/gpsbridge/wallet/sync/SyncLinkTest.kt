@@ -342,7 +342,12 @@ class SyncLinkInjectionHostTest {
             opened(rig, JcaSyncPrimitives.random(32))
             val t = WalletBleTransport(rig.link.sealedSink, scheduler)
             val heard = ArrayList<String>()
-            rig.link.lineListener = { heard.add(it); t.onStatusLine(it) }
+            var activeWhenHeard: Boolean? = null
+            rig.link.lineListener = {
+                heard.add(it)
+                if (activeWhenHeard == null) activeWhenHeard = rig.link.active
+                t.onStatusLine(it)
+            }
             val file = ByteArray(100) { it.toByte() }
             var verdict: String? = null
             t.send(SendJob("wallet/ab/ab12.dat", file, "x"), object : SendCallback {
@@ -355,6 +360,9 @@ class SyncLinkInjectionHostTest {
             rig.link.onStatusLine("OK 100 " + java.lang.Long.toHexString(TransferFrames.crc32(file)))
             assertTrue(verdict != "CONFIRMED")
             assertEquals(SyncSession.UNSEALED, heard.first())
+            // Closed before the transport heard it, so its next frame cannot be
+            // sealed under the dying session.
+            assertEquals(false, activeWhenHeard)
             assertEquals(false, rig.link.active)
         }
     }
@@ -372,8 +380,13 @@ class SyncLinkInjectionHostTest {
             // answer and says `OK paired` in the clear instead.
             assertEquals("pending", r)
             assertEquals(SyncLink.State.PAIRING_CONFIRM, rig.link.state)
-            rig.link.onStatusLine("OK paired")
-            assertEquals(SyncSession.UNSEALED, r)
+            // Ignored, like any stray plain line: only a sealed answer or a plain
+            // refusal ends the wait, so nothing is remembered on a forgery.
+            assertTrue(rig.link.onStatusLine("OK paired"))
+            assertEquals("pending", r)
+            assertEquals(SyncLink.State.PAIRING_CONFIRM, rig.link.state)
+            rig.link.onStatusLine("ERR table full")
+            assertEquals("ERR table full", r)
         }
     }
 

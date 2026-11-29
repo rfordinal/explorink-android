@@ -1115,6 +1115,22 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
     fun bleBusyWithTiles(): Boolean = tileFetcher.phase != TileFetcher.Phase.IDLE
 
     /**
+     * Why a sealed wallet session may not start now, or null when it may. Every
+     * other sender on the transfer characteristic, not only the tile fetcher: a
+     * session takes over every status line from its hello on, so a route push or a
+     * point sync still in flight would never see its own verdict (review
+     * 2026-11-29).
+     */
+    fun walletSyncBlocker(): String? = when {
+        tileFetcher.phase != TileFetcher.Phase.IDLE -> "a tile fetch is using the transfer channel"
+        routeInFlight != null -> "a route is being sent to the device"
+        pointSync.phase != PointSync.Phase.IDLE -> "pins are being sent to the device"
+        freshness.phase != FreshnessChecker.Phase.IDLE -> "a map freshness check is running"
+        outboxController.busy -> "map squares are being sent to the device"
+        else -> null
+    }
+
+    /**
      * Everything the wallet's BLE transport needs from the link, and nothing more.
      * Written here rather than handing the transport a [BleLink], so the transport
      * stays testable with no Bluetooth stack -- and portable, since the seam is
@@ -1274,6 +1290,12 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
     }
 
     override fun onStaleTilesFound(tiles: List<HeldTile>) {
+        // A sealed wallet session owns the status line; a push under it would
+        // never hear its verdict. The next check finds the same tiles again.
+        if (walletSync?.active == true) {
+            addTileLine("${tiles.size} ${squares(tiles.size)} out of date -- after the wallet sync")
+            return
+        }
         addTileLine("${tiles.size} ${squares(tiles.size)} out of date -- sending new ones")
         // Pushed without a further ask: this phone found them and holds their
         // expected content ids, so a round trip through the device would only
@@ -1829,7 +1851,9 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
         // the one this actually pushes through, and pointSync is the other
         // possible sender on the exact same physical channel.
         override val idle: Boolean
-            get() = tileFetcher.phase == TileFetcher.Phase.IDLE && pointSync.phase == PointSync.Phase.IDLE
+            get() = tileFetcher.phase == TileFetcher.Phase.IDLE && pointSync.phase == PointSync.Phase.IDLE &&
+                // A sealed wallet session owns the status line (SyncLink).
+                walletSync?.active != true
 
         override fun pushTiles(tiles: List<MissingTile>, formatVersion: Int?) {
             tileFetcher.pushTiles(tiles, formatVersion)

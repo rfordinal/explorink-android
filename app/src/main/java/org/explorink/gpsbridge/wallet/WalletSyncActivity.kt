@@ -179,8 +179,8 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
         }
         // One transfer channel, and a status line does not say which transfer it is
         // for. So the two senders take turns rather than racing.
-        if (b.bleBusyWithTiles()) {
-            note("a tile fetch is using the transfer channel")
+        b.walletSyncBlocker()?.let {
+            note(it)
             return
         }
         if (controller.engine.queue.pending().isEmpty()) {
@@ -334,6 +334,10 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
             note("the device disconnected -- open Pair a phone again")
             return
         }
+        b.walletSyncBlocker()?.let {
+            note(it)
+            return
+        }
         val link = b.walletSyncLink(controller.mainScheduler)
         if (controller.engine.running || link.active) {
             note("a sync is running -- pair when it is done")
@@ -345,9 +349,21 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
             // Remembered first and whether or not this screen still exists: once
             // the device answered `OK paired` it has stored this phone, and a
             // phone that forgets its half would be told "not paired" next time.
-            if (err == null) pairings.remember(address, code.devicePublic)
+            // This runs inside the BLE status callback, so a failed write (disk
+            // full) must become an answer, never an exception out of it.
+            val stored = if (err != null) err else try {
+                pairings.remember(address, code.devicePublic)
+                null
+            } catch (e: Exception) {
+                "paired on the device, but this phone could not save it: ${e.message}"
+            }
             MainThread.post {
                 if (isDestroyed) return@post
+                if (stored != null) {
+                    append("pairing: $stored")
+                    note(explain(stored))
+                    return@post
+                }
                 if (err != null) {
                     append("pairing: $err")
                     note(explain(err))
