@@ -136,14 +136,18 @@ class NoiseCipher internal constructor(
  */
 class NoiseInitiator(
     private val c: SyncPrimitives,
-    val psk: ByteArray?,
+    psk: ByteArray?,
     prologue: ByteArray,
-    private val staticPrivate: ByteArray,
+    staticPrivate: ByteArray,
     private val remoteStatic: ByteArray,
     ephemeral: ByteArray? = null,
 ) {
+    // Own copies, so [wipe] can overwrite them without reaching into arrays the
+    // caller may still use (a test that pairs and then opens with one key).
+    private val psk: ByteArray? = psk?.copyOf()
+    private val staticPrivate: ByteArray = staticPrivate.copyOf()
     private val pskMode = psk != null
-    private val e = ephemeral ?: c.random(32)
+    private val e = ephemeral?.copyOf() ?: c.random(32)
     private var h: ByteArray
     private var ck: ByteArray
     private var k: ByteArray? = null
@@ -205,9 +209,23 @@ class NoiseInitiator(
     fun split(): Pair<NoiseCipher, NoiseCipher> {
         check(stage == 3) { "handshake not finished" }
         val (k1, k2) = hkdf(ck, ByteArray(0), 2)
+        wipe()
+        return NoiseCipher(c, k1) to NoiseCipher(c, k2)
+    }
+
+    /**
+     * Overwrite every secret this handshake holds: the ephemeral, the chaining
+     * key, the current key, and its own copies of the static key and the psk.
+     * After a split or a failure nothing here is needed again. The caller wipes
+     * the arrays it passed in.
+     */
+    fun wipe() {
+        e.fill(0)
         ck.fill(0)
         k?.fill(0)
-        return NoiseCipher(c, k1) to NoiseCipher(c, k2)
+        staticPrivate.fill(0)
+        psk?.fill(0)
+        stage = 4
     }
 
     private fun mixHash(data: ByteArray) {

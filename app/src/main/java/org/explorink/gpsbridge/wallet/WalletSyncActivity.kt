@@ -129,7 +129,10 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
 
     override fun onDestroy() {
         super.onDestroy()
-        bridge?.walletSyncLink(controller.mainScheduler)?.close()
+        // A sync session dies with its screen. A pairing in flight does not: the
+        // device may already have stored this phone, and the answer is what
+        // writes the phone's half (pairWith).
+        bridge?.walletSyncLinkOrNull()?.let { if (!it.pairing) it.close("screen closed") }
         bridge?.attachWalletTransport(null)
         controller.shutdown()
         try {
@@ -184,6 +187,12 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
             note("nothing pending -- queue an item first")
             return
         }
+        // A second press while one sync runs must not start another: the link
+        // refuses it too, but saying so here keeps the running one's screen intact.
+        if (controller.engine.running || b.walletSyncLinkOrNull()?.active == true) {
+            note("a sync is already running")
+            return
+        }
         val address = b.connectedDeviceAddress()
         if (address == null) {
             note("the device is not connected -- open its wallet")
@@ -200,8 +209,10 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
         link.lineListener = { t.onStatusLine(it) }
         b.attachWalletTransport(t)
         append("sync channel: OPEN to $address")
-        link.open(pairings.phonePrivate(), deviceKey) { err ->
+        val phoneKey = pairings.phonePrivate()
+        link.open(phoneKey, deviceKey) { err ->
             MainThread.post {
+                if (isDestroyed) return@post
                 if (err != null) {
                     append("sync channel: $err")
                     note(explain(err))
@@ -211,6 +222,9 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
                 startWith(t, "ble sealed chunk=${link.sealedSink.maxChunkPayload()} B")
             }
         }
+        // The handshake keeps its own copy (NoiseInitiator); this unwrapped one is
+        // not needed past the call.
+        phoneKey.fill(0)
     }
 
     /** A device refusal, in words the rider can act on. Exact text stays in the log. */
@@ -291,7 +305,10 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
             val text = try {
                 CodeReader.detect(ImageImport.load(this, uri).gray)
                     .map { it.payload }.firstOrNull { it.startsWith("EXPLORINK") }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // Throwable, not Exception: a very large picked image can run the
+                // decoder out of memory, and that must read as "no code", not
+                // crash the app.
                 null
             } finally {
                 shot.delete()
@@ -317,19 +334,32 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
             note("the device disconnected -- open Pair a phone again")
             return
         }
+        val link = b.walletSyncLink(controller.mainScheduler)
+        if (controller.engine.running || link.active) {
+            note("a sync is running -- pair when it is done")
+            return
+        }
         append("pairing: PAIR to $address")
-        b.walletSyncLink(controller.mainScheduler).pair(pairings.phonePrivate(), code) { err ->
+        val phoneKey = pairings.phonePrivate()
+        link.pair(phoneKey, code) { err ->
+            // Remembered first and whether or not this screen still exists: once
+            // the device answered `OK paired` it has stored this phone, and a
+            // phone that forgets its half would be told "not paired" next time.
+            if (err == null) pairings.remember(address, code.devicePublic)
             MainThread.post {
+                if (isDestroyed) return@post
                 if (err != null) {
                     append("pairing: $err")
                     note(explain(err))
                     return@post
                 }
-                pairings.remember(address, code.devicePublic)
                 append("pairing: OK paired with $address")
                 note("paired with the device")
             }
         }
+        // The handshake copied both secrets. The code is single use anyway.
+        phoneKey.fill(0)
+        code.psk.fill(0)
     }
 
     /**
@@ -396,7 +426,7 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
         // The sync is over, so its session is: the keys are wiped here. The device
         // holds its half until the link drops or the wallet locks -- there is no
         // end-of-sync marker on the wire yet (T-2097).
-        bridge?.walletSyncLink(controller.mainScheduler)?.close()
+        bridge?.walletSyncLinkOrNull()?.let { if (!it.pairing) it.close("sync finished") }
         loadedWallet = null
         render()
     }

@@ -171,3 +171,231 @@ class SyncLinkHostTest {
         }
     }
 }
+
+/** [SyncLink] rules that need no device: they are decided before the wire. */
+class SyncLinkRulesTest {
+
+    private class Sink : WalletBleTransport.FrameSink {
+        val sent = ArrayList<ByteArray>()
+        override fun maxChunkPayload() = TransferFrames.maxChunkPayload(247)
+        override fun isConnected() = true
+        override fun sendFrame(frame: ByteArray, done: (Boolean, String?) -> Unit) {
+            sent.add(frame)
+            done(true, null)
+        }
+    }
+
+    private val scheduler = object : WalletBleTransport.Scheduler {
+        override fun postDelayed(delayMs: Long, action: () -> Unit) =
+            object : WalletBleTransport.Scheduler.Cancellable {
+                override fun cancel() {}
+            }
+    }
+
+    private val device = X25519.publicKey(ByteArray(32) { 7 })
+
+    @Test
+    fun aLowOrderDeviceKeyIsAnAnswerNotACrash() {
+        val sink = Sink()
+        val link = SyncLink(sink, scheduler)
+        var result: String? = null
+        link.pair(ByteArray(32) { 1 }, PairingCode(ByteArray(32), ByteArray(32) { 3 })) { result = it }
+        assertEquals("not a valid device key", result)
+        assertTrue(sink.sent.isEmpty())
+        assertEquals(false, link.active)
+    }
+
+    @Test
+    fun aSecondStartIsRefusedAndTheFirstLives() {
+        val link = SyncLink(Sink(), scheduler)
+        var first: String? = "pending"
+        var second: String? = "pending"
+        link.open(ByteArray(32) { 1 }, device) { first = it }
+        link.open(ByteArray(32) { 1 }, device) { second = it }
+        assertEquals("a sync session is already running", second)
+        assertEquals("pending", first)
+        assertEquals(SyncLink.State.HANDSHAKE, link.state)
+    }
+
+    @Test
+    fun aStrayLineDoesNotEndTheHandshake() {
+        val link = SyncLink(Sink(), scheduler)
+        var result: String? = "pending"
+        link.open(ByteArray(32) { 1 }, device) { result = it }
+        assertTrue(link.onStatusLine("OK 32 12345678"))
+        assertEquals("pending", result)
+        assertEquals(SyncLink.State.HANDSHAKE, link.state)
+        link.onStatusLine("ERR not accepted")
+        assertEquals("ERR not accepted", result)
+    }
+
+    @Test
+    fun closeAnswersWhoeverWaits() {
+        val link = SyncLink(Sink(), scheduler)
+        var result: String? = "pending"
+        link.open(ByteArray(32) { 1 }, device) { result = it }
+        link.onDisconnected()
+        assertEquals("disconnected", result)
+        assertEquals(false, link.active)
+    }
+
+    @Test
+    fun theCallersKeysAreNotWipedUnderIt() {
+        val key = ByteArray(32) { 1 }
+        SyncLink(Sink(), scheduler).open(key, device) {}
+        assertTrue(key.all { it == 1.toByte() })
+    }
+}
+
+/** RFC 9285's own examples, and the inputs it says are invalid. */
+class Base45Test {
+    @Test
+    fun rfcExamples() {
+        assertEquals("AB", String(PairingCode.base45Decode("BB8")))
+        assertEquals("Hello!!", String(PairingCode.base45Decode("%69 VD92EX0")))
+        assertEquals("base-45", String(PairingCode.base45Decode("UJCLQE7W581")))
+        assertEquals("ietf!", String(PairingCode.base45Decode("QED8WEX0")))
+    }
+
+    @Test
+    fun invalidInputsAreRefused() {
+        for (bad in listOf("GGW", "A", "ZZ", "abc")) {
+            try {
+                PairingCode.base45Decode(bad)
+                org.junit.Assert.fail("decoded $bad")
+            } catch (e: SyncChannelException) {
+                // expected
+            }
+        }
+    }
+}
+
+/**
+ * What a relay on the unpaired BLE link can try, against the device's own channel
+ * (`sync_channel_host`): a plain success line injected inside a session, and a
+ * sealed write that fails. Skipped without `-Dsync.host`.
+ */
+class SyncLinkInjectionHostTest {
+
+    private val binary: String? =
+        (System.getProperty("sync.host") ?: System.getenv("SYNC_CHANNEL_HOST"))?.takeIf { File(it).canExecute() }
+
+    private val scheduler = object : WalletBleTransport.Scheduler {
+        override fun postDelayed(delayMs: Long, action: () -> Unit) =
+            object : WalletBleTransport.Scheduler.Cancellable {
+                override fun cancel() {}
+            }
+    }
+
+    /** The device behind a raw sink. [dropSealed] drops the device's sealed replies. */
+    private class Rig(binary: String) : AutoCloseable {
+        private val p = ProcessBuilder(binary).start()
+        private val out = OutputStreamWriter(p.outputStream)
+        private val inp = BufferedReader(InputStreamReader(p.inputStream))
+        lateinit var link: SyncLink
+        var dropSealed = false
+        var failWrites = false
+
+        fun ask(line: String): String {
+            out.write(line + "\n")
+            out.flush()
+            return inp.readLine()!!.trim()
+        }
+
+        val raw = object : WalletBleTransport.FrameSink {
+            override fun maxChunkPayload() = TransferFrames.maxChunkPayload(247)
+            override fun isConnected() = true
+            override fun sendFrame(frame: ByteArray, done: (Boolean, String?) -> Unit) {
+                if (failWrites) {
+                    done(false, "GATT 133")
+                    return
+                }
+                val r = ask("frame 1000 ${frame.toHex()}")
+                done(true, null)
+                if (r.startsWith("LINE NXS ") && dropSealed) return
+                if (r.startsWith("LINE ")) link.onStatusLine(r.removePrefix("LINE "))
+            }
+        }
+
+        override fun close() {
+            out.close()
+            p.waitFor()
+        }
+    }
+
+    private fun opened(rig: Rig, phone: ByteArray) {
+        rig.link = SyncLink(rig.raw, scheduler)
+        var r: String? = "pending"
+        rig.link.pair(phone, PairingCode.parse(rig.ask("code 1000").removePrefix("QR "))) { r = it }
+        assertNull(r)
+        rig.ask("disconnect")
+        val pub = PairingCode.parse(rig.ask("code 2000").removePrefix("QR ")).devicePublic
+        r = "pending"
+        rig.link.open(phone, pub) { r = it }
+        assertNull(r)
+    }
+
+    @Test
+    fun aPlainOkInsideASessionConfirmsNothing() {
+        assumeTrue("set -Dsync.host", binary != null)
+        Rig(binary!!).use { rig ->
+            opened(rig, JcaSyncPrimitives.random(32))
+            val t = WalletBleTransport(rig.link.sealedSink, scheduler)
+            val heard = ArrayList<String>()
+            rig.link.lineListener = { heard.add(it); t.onStatusLine(it) }
+            val file = ByteArray(100) { it.toByte() }
+            var verdict: String? = null
+            t.send(SendJob("wallet/ab/ab12.dat", file, "x"), object : SendCallback {
+                override fun onProgress(sentBytes: Int) {}
+                override fun onConfirmed(detail: String) { verdict = "CONFIRMED" }
+                override fun onFailed(reason: String, retryable: Boolean) { verdict = reason }
+            })
+            // The relay forges the device's RDY and OK in the clear.
+            rig.link.onStatusLine("RDY 100")
+            rig.link.onStatusLine("OK 100 " + java.lang.Long.toHexString(TransferFrames.crc32(file)))
+            assertTrue(verdict != "CONFIRMED")
+            assertEquals(SyncSession.UNSEALED, heard.first())
+            assertEquals(false, rig.link.active)
+        }
+    }
+
+    @Test
+    fun aPlainOkPairedPairsNothing() {
+        assumeTrue("set -Dsync.host", binary != null)
+        Rig(binary!!).use { rig ->
+            rig.link = SyncLink(rig.raw, scheduler)
+            rig.dropSealed = true
+            var r: String? = "pending"
+            rig.link.pair(JcaSyncPrimitives.random(32),
+                PairingCode.parse(rig.ask("code 1000").removePrefix("QR "))) { r = it }
+            // The handshake went through; now the relay drops the device's sealed
+            // answer and says `OK paired` in the clear instead.
+            assertEquals("pending", r)
+            assertEquals(SyncLink.State.PAIRING_CONFIRM, rig.link.state)
+            rig.link.onStatusLine("OK paired")
+            assertEquals(SyncSession.UNSEALED, r)
+        }
+    }
+
+    @Test
+    fun aFailedSealedWriteEndsTheSessionAndIsNotRetried() {
+        assumeTrue("set -Dsync.host", binary != null)
+        Rig(binary!!).use { rig ->
+            opened(rig, JcaSyncPrimitives.random(32))
+            val t = WalletBleTransport(rig.link.sealedSink, scheduler)
+            rig.link.lineListener = { t.onStatusLine(it) }
+            var failed: Pair<String, Boolean>? = null
+            rig.failWrites = true
+            t.send(SendJob("wallet/ab/ab12.dat", ByteArray(100), "x"), object : SendCallback {
+                override fun onProgress(sentBytes: Int) {}
+                override fun onConfirmed(detail: String) {}
+                override fun onFailed(reason: String, retryable: Boolean) { failed = reason to retryable }
+            })
+            // The begin frame failed: the session is gone, the sink reads
+            // disconnected, and the transport gives up rather than resealing.
+            assertEquals(false, rig.link.active)
+            assertEquals(false, rig.link.sealedSink.isConnected())
+            assertEquals(false, failed?.second)
+        }
+    }
+}

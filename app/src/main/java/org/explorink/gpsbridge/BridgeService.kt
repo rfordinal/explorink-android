@@ -1151,6 +1151,9 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
         walletSync ?: org.explorink.gpsbridge.wallet.sync.SyncLink(walletFrameSink(), scheduler)
             .also { walletSync = it }
 
+    /** The link if one was ever made, without making one. For teardown. */
+    fun walletSyncLinkOrNull(): org.explorink.gpsbridge.wallet.sync.SyncLink? = walletSync
+
     /** The BLE address of the connected device, the key of the pairing table. */
     fun connectedDeviceAddress(): String? = if (ble.isConnected) ble.connectedAddress else null
 
@@ -1535,7 +1538,12 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
             // Named here as well as in [onCommandLine] because this is what a
             // pin command is refused against, and a pin sent across an `info`
             // would be answered by that reply's terminator.
-            outboxController.busy
+            outboxController.busy ||
+            // A sealed wallet session owns every status line from its hello to
+            // its close (SyncLink), so another conversation started under it
+            // would never see its own verdict -- and its plain frames would be
+            // refused by the wallet screen anyway (review 2026-11-29).
+            walletSync?.active == true
 
     /**
      * Why a pin command cannot be sent right now, or null when it can.

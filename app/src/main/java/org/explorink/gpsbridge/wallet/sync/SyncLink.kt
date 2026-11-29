@@ -47,6 +47,9 @@ class SyncLink(
     /** Where opened status lines go while a sync session is up: the transport. */
     var lineListener: ((String) -> Unit)? = null
 
+    /** True while the session in flight is a pairing rather than a sync. */
+    val pairing: Boolean get() = active && session?.pairing == true
+
     /** True while this object owns the status line. */
     val active: Boolean get() = state == State.HANDSHAKE || state == State.OPEN || state == State.PAIRING_CONFIRM
 
@@ -78,34 +81,70 @@ class SyncLink(
     }
 
     private fun start(s: SyncSession, done: (String?) -> Unit) {
+        // One session at a time. A second start used to close() the first one --
+        // a double tap, or a pairing started mid-sync, wiped the keys under a
+        // transfer in flight and the device then saw a second OPEN under one accept,
+        // which it refuses (review 2026-11-29). Refuse the newcomer instead.
+        if (active) {
+            s.close()
+            done("a sync session is already running")
+            return
+        }
         close()
         if (!raw.isConnected()) {
+            s.close()
             done("not connected")
             return
         }
         // A handshake frame is 98 bytes and must go in one write; a smaller MTU
         // gets "short frame" from the device rather than a half-read hello.
         if (raw.maxChunkPayload() + TRANSFER_CHUNK_HEADER < SyncWire.HANDSHAKE_FRAME_LEN) {
+            s.close()
             done("link MTU too small for the handshake")
+            return
+        }
+        // Message 1 runs two DHs against the device key from the QR (or the table).
+        // A low-order key -- a crafted QR -- makes X25519 refuse, and that refusal
+        // must be an answer, not an uncaught exception on the main thread.
+        val hello = try {
+            s.hello()
+        } catch (e: IllegalArgumentException) {
+            s.close()
+            done("not a valid device key")
             return
         }
         session = s
         state = State.HANDSHAKE
         onHandshake = done
         arm("no handshake reply")
-        raw.sendFrame(s.hello()) { ok, why ->
-            if (!ok && state == State.HANDSHAKE) finishHandshake("hello write failed: ${why ?: "?"}")
+        raw.sendFrame(hello) { ok, why ->
+            if (!ok && session === s && state == State.HANDSHAKE) {
+                finishHandshake("hello write failed: ${why ?: "?"}")
+            }
         }
     }
 
     /**
      * Every status line while [active]. Returns false when this object does not own
      * the line, so the caller can hand it to the tile side.
+     *
+     * **Inside a session only two kinds of line are believed**: a sealed `NXS` line
+     * that opens, and a plain `ERR`, which is all the device ever sends in the clear
+     * there (`SyncChannel.h`, `refuse()`/`abandon()`/`fail()`; a success line is
+     * always sealed). BLE here is unpaired, so anyone relaying the link can inject
+     * a line. A plain `OK ...` taken at its word would confirm a file that never
+     * landed, and a plain `OK paired` would store a pairing the device refused
+     * (review 2026-11-29). An `ERR` taken at its word only fails a sync, which the
+     * same attacker could do by dropping frames.
      */
     fun onStatusLine(line: String): Boolean {
         val s = session ?: return false
         when (state) {
             State.HANDSHAKE -> {
+                // Only the answer to the hello ends the handshake. A stray plain
+                // line (a tile verdict left over from before) is not one, and must
+                // not abort it.
+                if (!line.startsWith("NX2 ") && !line.startsWith("ERR ")) return true
                 try {
                     s.finish(line)
                     state = State.OPEN
@@ -116,15 +155,16 @@ class SyncLink(
             }
             State.PAIRING_CONFIRM -> {
                 val text = s.openLine(line)
-                finishPairing(if (text == "OK paired") null else text)
+                finishPairing(if (line.startsWith("NXS ") && text == "OK paired") null else text)
             }
             State.OPEN -> {
                 val text = s.openLine(line)
-                // A line that does not open means the device has already ended the
-                // session on its side; the transport sees it as the ERR it is.
                 lineListener?.invoke(text)
-                if (text == "ERR status line did not open" || text == "ERR no session" ||
-                    text == "ERR bad sealed frame") {
+                // A line that does not open, or one the device would never send
+                // in the clear, means the session is over on its side or is under
+                // attack on this one. Either way it carries nothing further.
+                if (text == SyncSession.NOT_OPENED || text == SyncSession.UNSEALED ||
+                    text == "ERR no session" || text == "ERR bad sealed frame") {
                     close()
                 }
             }
@@ -134,13 +174,7 @@ class SyncLink(
     }
 
     /** The link dropped: the device has forgotten the session, so do we. */
-    fun onDisconnected() {
-        val h = onHandshake
-        val p = onPaired
-        close()
-        h?.invoke("disconnected")
-        p?.invoke("disconnected")
-    }
+    fun onDisconnected() = close("disconnected")
 
     /**
      * The sink [WalletBleTransport] writes through while the session is open: each
@@ -169,17 +203,35 @@ class SyncLink(
         // when the frame is made, so frames must reach the wire in the order they
         // were sealed. WalletBleTransport writes one frame at a time and waits for
         // the write response, which keeps that order.
-        raw.sendFrame(s.seal(inner), done)
+        raw.sendFrame(s.seal(inner)) { ok, why ->
+            // **A write that failed has spent its nonce anyway.** Whether the
+            // device saw it or not, the two counters can no longer be trusted to
+            // agree, and a retry sealed under the next nonce would fail on the
+            // device and end the session there. So a failed write ends it here,
+            // first: [sealedSink] then reads disconnected, which is what stops
+            // WalletBleTransport's same-offset retry -- that retry was written for
+            // plain frames (review 2026-11-29).
+            if (!ok && session === s) close("sealed write failed: ${why ?: "?"}")
+            done(ok, why)
+        }
     }
 
-    /** End the session and forget its keys. Idempotent. */
-    fun close() {
+    /**
+     * End the session and forget its keys. Idempotent. A handshake or a pairing
+     * still waiting is answered with [reason] -- dropped silently, its caller would
+     * wait for an answer that never comes.
+     */
+    fun close(reason: String = "session closed") {
         clearTimeout()
+        val h = onHandshake
+        val p = onPaired
         session?.close()
         session = null
         onHandshake = null
         onPaired = null
         state = if (state == State.IDLE) State.IDLE else State.CLOSED
+        h?.invoke(reason)
+        p?.invoke(reason)
     }
 
     private fun finishHandshake(err: String?) {
@@ -192,6 +244,7 @@ class SyncLink(
 
     private fun finishPairing(err: String?) {
         val cb = onPaired
+        onPaired = null
         // Success or not, a pairing session carries nothing further: the device
         // closes it after `OK paired`, and so does this side.
         close()

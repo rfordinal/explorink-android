@@ -162,30 +162,46 @@ class SyncSession(
     }
 
     /**
-     * One status line in the clear: an `NXS` line opened, anything else as is.
+     * One status line in the clear.
      *
-     * A line that will not open comes back as `ERR status line did not open` -- the
-     * device ends the session on its side for the same fault, so it is a failure,
-     * not something to skip.
+     * - `NXS <base64>`: opened. One that will not open is [NOT_OPENED] -- the
+     *   device ends the session on its side for the same fault, so it is a
+     *   failure, not something to skip.
+     * - `ERR <reason>`: as is. The device's only plain output inside a session is
+     *   a refusal (`SyncChannel.h`, `refuse()`, `abandon()`, `fail()`).
+     * - anything else: [UNSEALED]. The device seals every success line, so a plain
+     *   `OK` or `RDY` here was not written by it, and believing one would let
+     *   whoever relays the unpaired BLE link confirm a file that never landed.
      */
     fun openLine(line: String): String {
-        if (!line.startsWith("NXS ")) return line
-        val r = recv ?: return "ERR status line did not open"
+        if (line.startsWith("ERR ")) return line
+        if (!line.startsWith("NXS ")) return UNSEALED
+        val r = recv ?: return NOT_OPENED
         val ct = try {
             Base64.getDecoder().decode(line.substring(4).trim())
         } catch (e: IllegalArgumentException) {
-            return "ERR status line did not open"
+            return NOT_OPENED
         }
-        val pt = r.decrypt(ByteArray(0), ct) ?: return "ERR status line did not open"
+        val pt = r.decrypt(ByteArray(0), ct) ?: return NOT_OPENED
         return String(pt, Charsets.UTF_8)
     }
 
-    /** The session is over: forget its keys. */
+    /**
+     * The session is over: overwrite its keys. Best effort on the JVM -- the
+     * platform AES key spec keeps its own copy for the life of a cipher object --
+     * but nothing this class holds outlives the call.
+     */
     fun close() {
         send?.wipe()
         recv?.wipe()
+        hs?.wipe()
         send = null
         recv = null
         hs = null
+    }
+
+    companion object {
+        const val NOT_OPENED = "ERR status line did not open"
+        const val UNSEALED = "ERR unsealed status line in a session"
     }
 }

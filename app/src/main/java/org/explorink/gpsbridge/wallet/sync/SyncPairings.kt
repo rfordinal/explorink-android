@@ -34,17 +34,33 @@ class SyncPairings(dir: File, private val keys: WalletKeyStore) {
 
     fun phonePublic(): ByteArray = X25519.publicKey(phonePrivate())
 
-    /** Address (upper case) to the device's static public key. */
+    /**
+     * Address (upper case) to the device's static public key.
+     *
+     * **One bad entry costs that entry, not the table.** It used to read all or
+     * nothing, so a single corrupt value made the next [remember] write an empty
+     * table back and every other pairing was gone without a word (review
+     * 2026-11-29). An unreadable file is moved aside to `.corrupt` before anything
+     * is written over it.
+     */
     fun devices(): Map<String, ByteArray> {
         if (!file.isFile) return emptyMap()
-        return try {
-            val o = Json.asMap(Json.parse(file.readText()))
-            Json.asMap(o["devices"]).entries.associate { (k, v) ->
-                k.uppercase() to hexToBytes(Json.asString(v))
-            }.filterValues { it.size == 32 }
+        val entries = try {
+            Json.asMap(Json.asMap(Json.parse(file.readText()))["devices"])
         } catch (e: Exception) {
-            emptyMap()
+            file.renameTo(File(file.path + ".corrupt"))
+            return emptyMap()
         }
+        val out = LinkedHashMap<String, ByteArray>()
+        for ((k, v) in entries) {
+            val key = try {
+                hexToBytes(Json.asString(v))
+            } catch (e: Exception) {
+                continue
+            }
+            if (key.size == 32) out[k.uppercase()] = key
+        }
+        return out
     }
 
     /**
@@ -77,12 +93,8 @@ class SyncPairings(dir: File, private val keys: WalletKeyStore) {
             "version" to 1,
             "devices" to all.entries.associate { it.key to bytesToHex(it.value) },
         )
-        val tmp = File(file.path + ".tmp")
-        tmp.writeText(Json.write(doc) + "\n")
-        if (!tmp.renameTo(file)) {
-            file.delete()
-            tmp.renameTo(file)
-        }
+        // The same atomic write the wallet store uses: temp file, fsync, rename.
+        org.explorink.gpsbridge.wallet.WalletStore.writeAtomic(file, (Json.write(doc) + "\n").toByteArray())
     }
 
     companion object {
