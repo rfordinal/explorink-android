@@ -732,6 +732,9 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
             // dies, so a half-sent asset is gone and has to go again whole
             // (MapTransferReceiver.cpp:310-312).
             walletBle?.onDisconnected()
+            // The device forgets a sync session when the link drops, so the phone
+            // forgets its keys too (sync-channel.md: the session dies with the sync).
+            walletSync?.onDisconnected()
             pins.onDisconnected()
             outboxController.onDisconnected()
             // What the device reported belonged to that link. Keeping it would show
@@ -1080,6 +1083,12 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
      */
     override fun onTransferStatus(line: String) {
         logger?.logEvent("xfer_in", line, null)
+        // The sealed sync channel owns the line from its hello to its close: every
+        // `NXS` line spends one nonce, so one handed elsewhere, or opened twice,
+        // breaks the session for good (SyncLink). Logged above as it arrived,
+        // which for a sealed line is ciphertext -- nothing readable reaches the log.
+        val sync = walletSync
+        if (sync != null && sync.active && sync.onStatusLine(line)) return
         // One transfer is live at a time -- [tileChannelBusy] is what enforces
         // it -- so the line belongs to whoever is sending. Routed rather than
         // broadcast: a status line handed to two senders is how one of them
@@ -1106,6 +1115,23 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
     fun bleBusyWithTiles(): Boolean = tileFetcher.phase != TileFetcher.Phase.IDLE
 
     /**
+     * Why a sealed wallet session may not start now, or null when it may. Every
+     * other sender on the transfer characteristic, not only the tile fetcher: a
+     * session takes over every status line from its hello on, so a route push or a
+     * point sync still in flight would never see its own verdict (review
+     * 2026-11-29).
+     */
+    fun walletSyncBlocker(): String? = when {
+        tileFetcher.phase != TileFetcher.Phase.IDLE -> "a tile fetch is using the transfer channel"
+        routeInFlight != null -> "a route is being sent to the device"
+        pointSync.phase != PointSync.Phase.IDLE -> "pins are being sent to the device"
+        freshness.phase != FreshnessChecker.Phase.IDLE -> "a map freshness check is running"
+        outboxController.busy -> "map squares are being sent to the device"
+        pins.busy -> "a pin command is waiting for the device"
+        else -> null
+    }
+
+    /**
      * Everything the wallet's BLE transport needs from the link, and nothing more.
      * Written here rather than handing the transport a [BleLink], so the transport
      * stays testable with no Bluetooth stack -- and portable, since the seam is
@@ -1129,6 +1155,30 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
     fun attachWalletTransport(t: org.explorink.gpsbridge.wallet.WalletBleTransport?) {
         walletBle = t
     }
+
+    private var walletSync: org.explorink.gpsbridge.wallet.sync.SyncLink? = null
+
+    /**
+     * The wallet sync channel on this link (T-174), made once and kept: it owns the
+     * status line only while a session is up, so an idle one costs nothing.
+     */
+    fun walletSyncLink(
+        scheduler: org.explorink.gpsbridge.wallet.WalletBleTransport.Scheduler,
+    ): org.explorink.gpsbridge.wallet.sync.SyncLink =
+        walletSync ?: org.explorink.gpsbridge.wallet.sync.SyncLink(walletFrameSink(), scheduler)
+            .also { link ->
+                walletSync = link
+                // Everything that waited behind the session (the outbox, a
+                // deferred ask, a queued route) gets its turn when it ends.
+                // Posted, not called: close() runs inside status-line handling.
+                link.onClosed = { main.post { onChannelFree() } }
+            }
+
+    /** The link if one was ever made, without making one. For teardown. */
+    fun walletSyncLinkOrNull(): org.explorink.gpsbridge.wallet.sync.SyncLink? = walletSync
+
+    /** The BLE address of the connected device, the key of the pairing table. */
+    fun connectedDeviceAddress(): String? = if (ble.isConnected) ble.connectedAddress else null
 
     override fun onFetchScope(viewportOnly: Boolean) {
         fetchScope = if (viewportOnly) "on screen" else "whole list"
@@ -1247,6 +1297,13 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
     }
 
     override fun onStaleTilesFound(tiles: List<HeldTile>) {
+        // A sealed wallet session owns the status line; a push under it would
+        // never hear its verdict. The next check finds the same tiles again.
+        if (walletSync?.active == true) {
+            addTileLine("${tiles.size} ${squares(tiles.size)} out of date -- skipped during a wallet " +
+                "sync; the next check finds them again")
+            return
+        }
         addTileLine("${tiles.size} ${squares(tiles.size)} out of date -- sending new ones")
         // Pushed without a further ask: this phone found them and holds their
         // expected content ids, so a round trip through the device would only
@@ -1511,7 +1568,12 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
             // Named here as well as in [onCommandLine] because this is what a
             // pin command is refused against, and a pin sent across an `info`
             // would be answered by that reply's terminator.
-            outboxController.busy
+            outboxController.busy ||
+            // A sealed wallet session owns every status line from its hello to
+            // its close (SyncLink), so another conversation started under it
+            // would never see its own verdict -- and its plain frames would be
+            // refused by the wallet screen anyway (review 2026-11-29).
+            walletSync?.active == true
 
     /**
      * Why a pin command cannot be sent right now, or null when it can.
@@ -1797,7 +1859,9 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
         // the one this actually pushes through, and pointSync is the other
         // possible sender on the exact same physical channel.
         override val idle: Boolean
-            get() = tileFetcher.phase == TileFetcher.Phase.IDLE && pointSync.phase == PointSync.Phase.IDLE
+            get() = tileFetcher.phase == TileFetcher.Phase.IDLE && pointSync.phase == PointSync.Phase.IDLE &&
+                // A sealed wallet session owns the status line (SyncLink).
+                walletSync?.active != true
 
         override fun pushTiles(tiles: List<MissingTile>, formatVersion: Int?) {
             tileFetcher.pushTiles(tiles, formatVersion)

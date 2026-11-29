@@ -84,6 +84,13 @@ class WalletStore(
     fun cipher(): AssetCipher =
         if (encrypted) Aes256CtrCipher(requireKey()) else AssetCipher.None
 
+    /**
+     * Opens this phone's stored files into what the sync channel sends: the device
+     * seals what arrives and refuses an asset that is already encrypted
+     * ([PlainOutbound], T-174).
+     */
+    fun plainOutbound(): PlainOutbound = PlainOutbound(cipher(), if (encrypted) requireKey() else null)
+
     private fun requireKey(): ByteArray = keys.loadKey()
         ?: throw IllegalStateException("this wallet is encrypted but its key is gone")
 

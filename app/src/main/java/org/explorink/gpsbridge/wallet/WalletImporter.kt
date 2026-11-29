@@ -41,6 +41,17 @@ object WalletImporter {
         return WalletStore(root, keys = AndroidWalletKeyStore.vault(root))
     }
 
+    /**
+     * This phone's sync-channel identity (T-174): its X25519 key, Keystore-wrapped
+     * under an alias of its own, and the devices it is paired with. Beside the
+     * wallet, not inside it, because a pairing is about the phone and survives the
+     * wallet being re-imported.
+     */
+    fun syncPairings(context: Context): org.explorink.gpsbridge.wallet.sync.SyncPairings {
+        val dir = File(context.filesDir, "sync")
+        return org.explorink.gpsbridge.wallet.sync.SyncPairings(dir, AndroidWalletKeyStore.syncVault(dir))
+    }
+
     class Progress(val page: Int, val pages: Int, val asset: Int, val assets: Int)
 
     sealed class Outcome {

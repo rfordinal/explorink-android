@@ -1,0 +1,62 @@
+{
+ "source": "tools/syncchannel.py + noiseprotocol, scripts/sync_channel_fixtures.py",
+ "qr": {
+  "text": "EXPLORINK1:H0BZ:E492HCV3-64YEWEFHQ5X*LKL0LPJ5/4*W01SS9RHLO1 S0KJ34A6X09H B1REUHHE8K//MRYPBPS9AVMT16K4ZA7J1A",
+  "devicePublic": "5714769d116bf76436ae74bc793d2c30ad1903c59ac5273805c7e2698b410c36",
+  "psk": "05101b26313c47525d68737e89949faab5c0cbd6e1ecf7020d18232e39444f5a"
+ },
+ "transcripts": [
+  {
+   "pairing": true,
+   "phonePrivate": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+   "phoneEphemeral": "c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8",
+   "devicePublic": "5714769d116bf76436ae74bc793d2c30ad1903c59ac5273805c7e2698b410c36",
+   "psk": "05101b26313c47525d68737e89949faab5c0cbd6e1ecf7020d18232e39444f5a",
+   "hello": "10014c29f4996985e80d247e80b70303824592ff9fbad74904ea7c3d2bda24e51c1264a5425cda02f73f6b8737c09d38a2a58bc9d0a2c7b7e92c06fb07f1c76e24a2656af02ac6dabf3dcbdf68859a944d583de54910439c14feadd4b7b5fb39dab5",
+   "nx2": "NX2 u1D/noKldM+/gg6X9g+5wUPsdBXPUU+M/Zjv9Z4FlhTvmXhEZDdcduxu+bHNWdyC",
+   "inner": [
+    "30"
+   ],
+   "sealed": [
+    "124a7f97b3c47a12d34bf669895e8a4627c3"
+   ],
+   "statusLines": [
+    "NXS 9Jc6rEAIZfFg/U2e6Yw/JYP5VuBBXw==",
+    "NXS +bamW8AEra9gH+UuOSnIoxzEKR6MSnLsoMadoWb3",
+    "NXS mlPbIww+7q/uYwKnqQpZ5FxF29RxmhJqGA=="
+   ],
+   "statusOpened": [
+    "RDY 32",
+    "OK 32 12345678",
+    "OK paired"
+   ]
+  },
+  {
+   "pairing": false,
+   "phonePrivate": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+   "phoneEphemeral": "c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8",
+   "devicePublic": "5714769d116bf76436ae74bc793d2c30ad1903c59ac5273805c7e2698b410c36",
+   "psk": null,
+   "hello": "11014c29f4996985e80d247e80b70303824592ff9fbad74904ea7c3d2bda24e51c128c13ef9e7cb646512172402dec53fb92f6da673bc3ebefe830a8abe40328cf50e1c263a85ac8727899ba74de84135ecf376482a3d37fe1e60a5a12f965fc46eb",
+   "nx2": "NX2 u1D/noKldM+/gg6X9g+5wUPsdBXPUU+M/Zjv9Z4FlhS7M3ZLYYd9IwgVJgtGmbwe",
+   "inner": [
+    "0120000000785634121277616c6c65742f61622f616231322e646174",
+    "0200000000000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+   ],
+   "sealed": [
+    "12908595c90b34a1c783993125c1d84abb8a8838a3f6a6c83904c43cd93743b7946da4260c699ed847e369859e",
+    "1298821d03c58a6051330cdf9b3a6994154d5c8192de1fcfc708ca4ee3ce342330b387a8e1bdc3290911eff4d9f945f962b7192f4e3c"
+   ],
+   "statusLines": [
+    "NXS DCM64Jpymz/2SNxrkpch8qe2Rl1CXw==",
+    "NXS 9oVt0/jZc+YFU2wrA3+NRwPMF8KxgFOPjRT5Dn6j",
+    "NXS KMlF8AVo4oOwfTRaW56XyfbND24TrAExZA=="
+   ],
+   "statusOpened": [
+    "RDY 32",
+    "OK 32 12345678",
+    "OK paired"
+   ]
+  }
+ ]
+}

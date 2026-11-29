@@ -175,6 +175,19 @@ class WalletSyncController(
     fun bleTransport(frames: WalletBleTransport.FrameSink): WalletBleTransport =
         WalletBleTransport(frames, scheduler)
 
+    /**
+     * The transport for a sealed sync (T-174): frames through the channel's sink,
+     * and every file opened to plaintext first, because the device seals what
+     * arrives and refuses what is already encrypted.
+     */
+    fun sealedBleTransport(link: org.explorink.gpsbridge.wallet.sync.SyncLink): WalletBleTransport {
+        val plain = store.plainOutbound()
+        return WalletBleTransport(link.sealedSink, scheduler, outbound = plain::convert)
+    }
+
+    /** The main-looper scheduler, for the channel's reply timeout. */
+    val mainScheduler: WalletBleTransport.Scheduler get() = scheduler
+
     fun shutdown() {
         engine.stop("screen closed")
         worker.shutdownNow()
