@@ -102,6 +102,13 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+        // `./gradlew testDebugUnitTest -Psync.host=<firmware>/test/build/sync_channel/sync_channel_host`
+        // runs SyncChannelHostTest against the device's own channel code. A project
+        // property, not an env var: a Gradle daemon keeps the environment it was
+        // started with, so an env var set later never reaches the test JVM.
+        unitTests.all { test ->
+            (project.findProperty("sync.host") as String?)?.let { test.systemProperty("sync.host", it) }
+        }
     }
 }
 
