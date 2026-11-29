@@ -108,6 +108,26 @@
         android:orientation="horizontal">
 
         <Button
+            android:id="@+id/btnSyncPairScan"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="Pair: scan code" />
+
+        <Button
+            android:id="@+id/btnSyncPairImage"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="Pair: from image" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal">
+
+        <Button
             android:id="@+id/btnSyncQueueAll"
             android:layout_width="0dp"
             android:layout_height="wrap_content"

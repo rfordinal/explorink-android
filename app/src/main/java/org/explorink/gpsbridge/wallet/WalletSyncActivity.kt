@@ -18,6 +18,9 @@ import android.widget.Toast
 import org.explorink.gpsbridge.BridgeService
 import org.explorink.gpsbridge.MainThread
 import org.explorink.gpsbridge.R
+import org.explorink.gpsbridge.wallet.sync.PairingCode
+import org.explorink.gpsbridge.wallet.sync.SyncChannelException
+import org.explorink.gpsbridge.wallet.sync.SyncPairings
 
 /**
  * The Wallet Sync screen (brief section 56): what is pending, on which transport,
@@ -49,6 +52,9 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
          * wire; per chunk was 253 B/s of throughput (see `loadedWallet`).
          */
         private const val RENDER_MIN_MS = 250L
+
+        private const val REQ_PAIR_CAMERA = 41
+        private const val REQ_PAIR_IMAGE = 42
 
         private const val TAG = "WalletSync"
         private const val PREF = "wallet_sync"
@@ -110,6 +116,8 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
         findViewById<Button>(R.id.btnSyncStop).setOnClickListener {
             controller.engine.stop("stopped by the rider")
         }
+        findViewById<Button>(R.id.btnSyncPairScan).setOnClickListener { pairByCamera() }
+        findViewById<Button>(R.id.btnSyncPairImage).setOnClickListener { pairFromImage() }
         findViewById<Button>(R.id.btnSyncQueueAll).setOnClickListener {
             store.queueAll()
             controller.rebuildPlan()
@@ -121,6 +129,7 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
 
     override fun onDestroy() {
         super.onDestroy()
+        bridge?.walletSyncLink(controller.mainScheduler)?.close()
         bridge?.attachWalletTransport(null)
         controller.shutdown()
         try {
@@ -144,6 +153,21 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
         startWith(t, "wifi host=$host")
     }
 
+    /** This phone's sync-channel key and the devices it is paired with (T-174). */
+    private val pairings: SyncPairings by lazy { WalletImporter.syncPairings(this) }
+
+    /**
+     * A BLE sync is a **sealed** sync since T-174: the device takes wallet files only
+     * inside a Noise session with a phone it paired by QR, and only after the rider
+     * selects Receive documents on its wallet list (T-2097). So: look up the device's
+     * key, OPEN, and only then hand the engine a transport whose every frame is
+     * sealed and whose every file is opened to plaintext first ([PlainOutbound]).
+     *
+     * The plain BLE path is gone rather than kept as a fallback: the device answers
+     * a wallet file outside a session with `ERR not paired`, and the channel has no
+     * unencrypted mode by design (firmware `docs/sync-channel.md`, "The wire is a
+     * format, so it versions").
+     */
     private fun startBle() {
         val b = bridge
         if (b == null) {
@@ -160,15 +184,152 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
             note("nothing pending -- queue an item first")
             return
         }
-        val t = bleTransport ?: controller.bleTransport(b.walletFrameSink()).also {
-            bleTransport = it
-        }
-        b.attachWalletTransport(t)
-        if (!t.isReady()) {
-            note("the device is not connected, or its map screen is not open")
+        val address = b.connectedDeviceAddress()
+        if (address == null) {
+            note("the device is not connected -- open its wallet")
             return
         }
-        startWith(t, "ble mtu-chunk=${b.walletFrameSink().maxChunkPayload()} B")
+        val deviceKey = pairings.deviceKey(address)
+        if (deviceKey == null) {
+            note("this phone is not paired with $address -- pair first")
+            return
+        }
+        val link = b.walletSyncLink(controller.mainScheduler)
+        val t = controller.sealedBleTransport(link)
+        bleTransport = t
+        link.lineListener = { t.onStatusLine(it) }
+        b.attachWalletTransport(t)
+        append("sync channel: OPEN to $address")
+        link.open(pairings.phonePrivate(), deviceKey) { err ->
+            MainThread.post {
+                if (err != null) {
+                    append("sync channel: $err")
+                    note(explain(err))
+                    return@post
+                }
+                append("sync channel: session open")
+                startWith(t, "ble sealed chunk=${link.sealedSink.maxChunkPayload()} B")
+            }
+        }
+    }
+
+    /** A device refusal, in words the rider can act on. Exact text stays in the log. */
+    private fun explain(err: String): String = when {
+        err.contains("not accepted") -> "select Receive documents on the device's wallet list first"
+        err.contains("not paired") -> "the device does not know this phone -- pair again"
+        err.contains("no pairing code") -> "the pairing code is spent or expired -- open Pair a phone again"
+        err.contains("wrong pairing code") -> "pairing failed: wrong or old code, or a different device"
+        err.contains("sealed frames only") -> "the device expects a sealed sync -- update the app"
+        err.contains("wallet busy") -> "close the document open on the device first"
+        else -> err
+    }
+
+    // --- pairing (T-174) ----------------------------------------------------
+
+    /**
+     * Pair by photographing the QR on the device's **Pair a phone** screen.
+     *
+     * **The system camera, not a camera library and not the CAMERA permission.**
+     * `ACTION_IMAGE_CAPTURE` hands the shot to whichever camera app the phone has
+     * and writes it to a file we name; the app itself never opens the camera, so it
+     * declares no permission and adds no dependency, and the decoder is the zxing
+     * this app already ships ([CodeReader]). Cheaper than a live scanner and enough
+     * for a code that sits still on a panel. The cost is one extra tap (the shutter)
+     * and that a phone with no camera app cannot pair -- the device side decided
+     * that a camera is required and no typed-code fallback exists (firmware
+     * `docs/sync-channel.md`, decision 7).
+     *
+     * **The photo is a secret** for the 90 s the code lives: it is written to this
+     * app's cache, decoded, and deleted before the handshake starts.
+     */
+    private fun pairByCamera() {
+        if (!readyToPair()) return
+        val dir = java.io.File(cacheDir, "pairing").apply { mkdirs() }
+        val shot = java.io.File(dir, "code.jpg")
+        shot.delete()
+        val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.logs", shot)
+        val intent = Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE)
+            .putExtra(android.provider.MediaStore.EXTRA_OUTPUT, uri)
+            .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try {
+            startActivityForResult(intent, REQ_PAIR_CAMERA)
+        } catch (e: android.content.ActivityNotFoundException) {
+            note("pairing needs the camera, and this phone has no camera app")
+        }
+    }
+
+    /** Same, from a picture already on the phone: a photo taken another way, or a screenshot. */
+    private fun pairFromImage() {
+        if (!readyToPair()) return
+        val intent = Intent(Intent.ACTION_GET_CONTENT).setType("image/*")
+            .addCategory(Intent.CATEGORY_OPENABLE)
+        startActivityForResult(intent, REQ_PAIR_IMAGE)
+    }
+
+    private fun readyToPair(): Boolean {
+        val b = bridge
+        if (b == null || b.connectedDeviceAddress() == null) {
+            note("connect to the device first, then open Pair a phone on it")
+            return false
+        }
+        return true
+    }
+
+    @Deprecated("android.app.Activity's own result path; this screen is not a ComponentActivity")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_PAIR_CAMERA && requestCode != REQ_PAIR_IMAGE) return
+        val shot = java.io.File(java.io.File(cacheDir, "pairing"), "code.jpg")
+        if (resultCode != RESULT_OK) {
+            shot.delete()
+            return
+        }
+        val uri = if (requestCode == REQ_PAIR_CAMERA) android.net.Uri.fromFile(shot) else data?.data
+        if (uri == null) return
+        append("pairing: reading the code")
+        Thread {
+            val text = try {
+                CodeReader.detect(ImageImport.load(this, uri).gray)
+                    .map { it.payload }.firstOrNull { it.startsWith("EXPLORINK") }
+            } catch (e: Exception) {
+                null
+            } finally {
+                shot.delete()
+            }
+            MainThread.post { pairWith(text) }
+        }.start()
+    }
+
+    private fun pairWith(text: String?) {
+        if (text == null) {
+            note("no pairing code found in the picture -- hold the phone square to the panel")
+            return
+        }
+        val code = try {
+            PairingCode.parse(text)
+        } catch (e: SyncChannelException) {
+            note(e.message ?: "not a pairing code")
+            return
+        }
+        val b = bridge
+        val address = b?.connectedDeviceAddress()
+        if (b == null || address == null) {
+            note("the device disconnected -- open Pair a phone again")
+            return
+        }
+        append("pairing: PAIR to $address")
+        b.walletSyncLink(controller.mainScheduler).pair(pairings.phonePrivate(), code) { err ->
+            MainThread.post {
+                if (err != null) {
+                    append("pairing: $err")
+                    note(explain(err))
+                    return@post
+                }
+                pairings.remember(address, code.devicePublic)
+                append("pairing: OK paired with $address")
+                note("paired with the device")
+            }
+        }
     }
 
     /**
@@ -232,6 +393,10 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
     }
 
     override fun onFinished(confirmed: Int, failed: Int, remaining: Int, reason: String) {
+        // The sync is over, so its session is: the keys are wiped here. The device
+        // holds its half until the link drops or the wallet locks -- there is no
+        // end-of-sync marker on the wire yet (T-2097).
+        bridge?.walletSyncLink(controller.mainScheduler)?.close()
         loadedWallet = null
         render()
     }

@@ -8,4 +8,9 @@
     <files-path
         name="internal-logs"
         path="." />
+    <!-- The pairing photo (T-174): the system camera writes the shot of the
+         device's QR here, the app decodes it and deletes it at once. -->
+    <cache-path
+        name="pairing"
+        path="pairing/" />
 </paths>

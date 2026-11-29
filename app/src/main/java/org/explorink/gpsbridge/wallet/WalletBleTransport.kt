@@ -58,6 +58,10 @@ class WalletBleTransport(
     // 25-file sync reported "everything confirmed" and the wallet stayed invisible.
     // Kept as a parameter only so a test can pin the wire path.
     private val cardRoot: String = "",
+    // What a job becomes before it crosses the wire. The sealed sync channel sends
+    // plaintext and lets the device seal it ([PlainOutbound], T-174); a converter
+    // here keeps the engine, the plan and the ledger keyed to the stored file.
+    private val outbound: ((SendJob) -> SendJob)? = null,
 ) : WalletTransport {
 
     /** Everything this needs from a BLE stack, and nothing more. */
@@ -114,6 +118,16 @@ class WalletBleTransport(
             cb.onFailed("ble busy", retryable = true)
             return
         }
+        val wire = try {
+            outbound?.invoke(job) ?: job
+        } catch (e: Exception) {
+            cb.onFailed("cannot open ${job.relPath} for sending: ${e.message}", retryable = false)
+            return
+        }
+        sendWire(wire, cb)
+    }
+
+    private fun sendWire(job: SendJob, cb: SendCallback) {
         val relPath = "$cardRoot/${job.relPath}".let { if (cardRoot.isEmpty()) job.relPath else it }
         // The device's own path rules, checked here so a doomed transfer is never
         // started. The device stays the authority; this saves a round trip.

@@ -116,5 +116,16 @@ class AndroidWalletKeyStore private constructor(private val alias: String) : Key
          */
         fun vault(root: File, alias: String = DEFAULT_ALIAS): WalletKeyVault =
             WalletKeyVault(File(root, "wallet.key"), AndroidWalletKeyStore(alias))
+
+        const val SYNC_ALIAS = "explorink-sync-kek"
+
+        /**
+         * The vault for the sync channel's static X25519 private key (T-174): the
+         * same wrapping as K, under its own KEK, so forgetting one never touches the
+         * other. A raw 32-byte X25519 scalar is what [WalletKeyVault] stores; it is
+         * clamped where it is used ([org.explorink.gpsbridge.wallet.sync.X25519]).
+         */
+        fun syncVault(dir: File): WalletKeyVault =
+            WalletKeyVault(File(dir, "sync.key"), AndroidWalletKeyStore(SYNC_ALIAS))
     }
 }

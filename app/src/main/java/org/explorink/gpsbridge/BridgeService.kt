@@ -732,6 +732,9 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
             // dies, so a half-sent asset is gone and has to go again whole
             // (MapTransferReceiver.cpp:310-312).
             walletBle?.onDisconnected()
+            // The device forgets a sync session when the link drops, so the phone
+            // forgets its keys too (sync-channel.md: the session dies with the sync).
+            walletSync?.onDisconnected()
             pins.onDisconnected()
             outboxController.onDisconnected()
             // What the device reported belonged to that link. Keeping it would show
@@ -1080,6 +1083,12 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
      */
     override fun onTransferStatus(line: String) {
         logger?.logEvent("xfer_in", line, null)
+        // The sealed sync channel owns the line from its hello to its close: every
+        // `NXS` line spends one nonce, so one handed elsewhere, or opened twice,
+        // breaks the session for good (SyncLink). Logged above as it arrived,
+        // which for a sealed line is ciphertext -- nothing readable reaches the log.
+        val sync = walletSync
+        if (sync != null && sync.active && sync.onStatusLine(line)) return
         // One transfer is live at a time -- [tileChannelBusy] is what enforces
         // it -- so the line belongs to whoever is sending. Routed rather than
         // broadcast: a status line handed to two senders is how one of them
@@ -1129,6 +1138,21 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
     fun attachWalletTransport(t: org.explorink.gpsbridge.wallet.WalletBleTransport?) {
         walletBle = t
     }
+
+    private var walletSync: org.explorink.gpsbridge.wallet.sync.SyncLink? = null
+
+    /**
+     * The wallet sync channel on this link (T-174), made once and kept: it owns the
+     * status line only while a session is up, so an idle one costs nothing.
+     */
+    fun walletSyncLink(
+        scheduler: org.explorink.gpsbridge.wallet.WalletBleTransport.Scheduler,
+    ): org.explorink.gpsbridge.wallet.sync.SyncLink =
+        walletSync ?: org.explorink.gpsbridge.wallet.sync.SyncLink(walletFrameSink(), scheduler)
+            .also { walletSync = it }
+
+    /** The BLE address of the connected device, the key of the pairing table. */
+    fun connectedDeviceAddress(): String? = if (ble.isConnected) ble.connectedAddress else null
 
     override fun onFetchScope(viewportOnly: Boolean) {
         fetchScope = if (viewportOnly) "on screen" else "whole list"

@@ -1,0 +1,173 @@
+package org.explorink.gpsbridge.wallet.sync
+
+import org.explorink.gpsbridge.TransferFrames
+import org.explorink.gpsbridge.wallet.Aes256CtrCipher
+import org.explorink.gpsbridge.wallet.PlainOutbound
+import org.explorink.gpsbridge.wallet.SendCallback
+import org.explorink.gpsbridge.wallet.SendJob
+import org.explorink.gpsbridge.wallet.Wallet
+import org.explorink.gpsbridge.wallet.WalletBleTransport
+import org.explorink.gpsbridge.wallet.WalletCrypto
+import org.explorink.gpsbridge.wallet.WalletFormat
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+
+/**
+ * What a sealed sync puts on the wire: the plaintext the device seals, never this
+ * phone's own ciphertext (firmware `WalletAssetIngest.h`, `IngestStatus::Encrypted`).
+ */
+class PlainOutboundTest {
+
+    private val key = ByteArray(32) { (it * 7 + 1).toByte() }
+    private val payload = ByteArray(4800) { (it * 31 + 5).toByte() }
+
+    private fun header(flags: Int) = WalletFormat.buildAssetHeader(
+        WalletFormat.ASSET_PAGE_IMAGE, WalletFormat.BIT_DEPTH_1BPP, 0, 0, 480, 80, payload, 3, flags)
+
+    @Test
+    fun anEncryptedAssetGoesOutAsTheCleartextOne() {
+        val cipher = Aes256CtrCipher(key)
+        val h = header(cipher.flags)
+        val id = "ab12cd34ef567890"
+        val stored = h + cipher.seal(id, h, payload)
+        val out = PlainOutbound(cipher, key).convert(SendJob("wallet/ab/$id.dat", stored, "x"))
+        assertEquals("wallet/ab/$id.dat", out.relPath)
+        // Byte for byte what a cleartext build of the same asset is: flags 0, the
+        // same header otherwise, the bitmap after it.
+        assertArrayEquals(header(0) + payload, out.bytes)
+        assertEquals(WalletFormat.sha256Hex(out.bytes), out.sha256)
+        assertEquals(0, WalletFormat.flagsOfHeader(out.bytes.copyOf(32)))
+    }
+
+    @Test
+    fun aCleartextAssetPassesThrough() {
+        val job = SendJob("wallet/ab/ab12.dat", header(0) + payload, "s")
+        val out = PlainOutbound(Aes256CtrCipher(key), key).convert(job)
+        assertTrue(out === job)
+    }
+
+    @Test
+    fun theEncryptedManifestGoesOutAsManifestJsonWithNoCrypto() {
+        val w = Wallet.empty(encrypted = true).copy(walletVersion = 9)
+        val blob = WalletCrypto.encryptManifest(key, w.toManifestJson().toByteArray(), 9)
+        val out = PlainOutbound(Aes256CtrCipher(key), key).convert(SendJob("wallet/manifest.enc", blob, "x"))
+        assertEquals("wallet/manifest.json", out.relPath)
+        val text = String(out.bytes, Charsets.UTF_8)
+        assertEquals(w.copy(crypto = null).toManifestJson(), text)
+        assertTrue(text.contains("\"crypto\": null") || text.contains("\"crypto\":null"))
+    }
+}
+
+/**
+ * [SyncLink] and [WalletBleTransport] together, against the device's own
+ * `SyncChannel.h` (`sync_channel_host`, see [SyncChannelHostTest]): pair through
+ * the link, OPEN, then let the unchanged transport send a file over the sealed
+ * sink. The test plays the receiver behind the channel -- the host binary is the
+ * channel only -- by answering `RDY` and `OK` through the device's own `sealLine`.
+ */
+class SyncLinkHostTest {
+
+    private val binary: String? =
+        (System.getProperty("sync.host") ?: System.getenv("SYNC_CHANNEL_HOST"))?.takeIf { File(it).canExecute() }
+
+    private class Host(binary: String) : AutoCloseable {
+        private val p = ProcessBuilder(binary).start()
+        private val out = OutputStreamWriter(p.outputStream)
+        private val inp = BufferedReader(InputStreamReader(p.inputStream))
+
+        fun ask(line: String): String {
+            out.write(line + "\n")
+            out.flush()
+            return inp.readLine()!!.trim()
+        }
+
+        override fun close() {
+            out.close()
+            p.waitFor()
+        }
+    }
+
+    /** Runs scheduled work never: every reply here is synchronous. */
+    private val scheduler = object : WalletBleTransport.Scheduler {
+        override fun postDelayed(delayMs: Long, action: () -> Unit) =
+            object : WalletBleTransport.Scheduler.Cancellable {
+                override fun cancel() {}
+            }
+    }
+
+    @Test
+    fun pairThenSealedTransferThroughTheTransport() {
+        assumeTrue("set -Dsync.host or SYNC_CHANNEL_HOST", binary != null)
+        Host(binary!!).use { dev ->
+            val delivered = ArrayList<ByteArray>()
+            lateinit var link: SyncLink
+            // The raw sink: one frame to the device, its reply back as a status line.
+            val raw = object : WalletBleTransport.FrameSink {
+                override fun maxChunkPayload() = TransferFrames.maxChunkPayload(247)
+                override fun isConnected() = true
+                override fun sendFrame(frame: ByteArray, done: (Boolean, String?) -> Unit) {
+                    val r = dev.ask("frame 1000 ${frame.toHex()}")
+                    done(true, null)
+                    when {
+                        r.startsWith("LINE ") -> link.onStatusLine(r.removePrefix("LINE "))
+                        r.startsWith("DELIVER ") -> delivered.add(hex(r.removePrefix("DELIVER ")))
+                    }
+                }
+            }
+            link = SyncLink(raw, scheduler)
+            val phone = JcaSyncPrimitives.random(32)
+
+            var result: String? = "pending"
+            link.pair(phone, PairingCode.parse(dev.ask("code 1000").removePrefix("QR "))) { result = it }
+            assertNull(result)
+            assertTrue(dev.ask("table").startsWith("TABLE 1"))
+            assertEquals(SyncLink.State.CLOSED, link.state)
+
+            dev.ask("disconnect")
+            val devicePub = PairingCode.parse(dev.ask("code 2000").removePrefix("QR ")).devicePublic
+            result = "pending"
+            link.open(phone, devicePub) { result = it }
+            assertNull(result)
+            assertEquals(SyncLink.State.OPEN, link.state)
+
+            val t = WalletBleTransport(link.sealedSink, scheduler)
+            link.lineListener = { t.onStatusLine(it) }
+            val file = ByteArray(1500) { (it * 13).toByte() }
+            var verdict: String? = null
+            t.send(SendJob("wallet/ab/ab12.dat", file, "x"), object : SendCallback {
+                override fun onProgress(sentBytes: Int) {
+                    // The device answers OK once every byte has arrived.
+                    if (sentBytes == file.size) {
+                        val crc = java.lang.Long.toHexString(TransferFrames.crc32(file))
+                        link.onStatusLine(dev.ask("seal OK ${file.size} $crc").removePrefix("LINE "))
+                    }
+                }
+                override fun onConfirmed(detail: String) { verdict = "OK" }
+                override fun onFailed(reason: String, retryable: Boolean) { verdict = reason }
+            })
+            // The begin frame arrived sealed and opened to the plain transfer frame.
+            assertEquals(0x01, delivered.first()[0].toInt())
+            // Answer RDY through the device's sealer; the transport then streams.
+            link.onStatusLine(dev.ask("seal RDY ${file.size}").removePrefix("LINE "))
+            assertEquals("OK", verdict)
+            // Every chunk opened on the device side and reassembles the file.
+            val chunks = delivered.drop(1)
+            assertTrue(chunks.all { it[0].toInt() == 0x02 })
+            val got = chunks.fold(ByteArray(0)) { acc, c -> acc + c.copyOfRange(5, c.size) }
+            assertArrayEquals(file, got)
+            // Each sealed frame fits one write.
+            assertTrue(link.sealedSink.maxChunkPayload() + 5 + SyncWire.SEALED_OVERHEAD <= 244)
+
+            link.close()
+            assertEquals(false, link.sealedSink.isConnected())
+        }
+    }
+}
