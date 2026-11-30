@@ -90,6 +90,24 @@ class WalletSyncQueue(
         full.remove(itemId)
     }
 
+    /**
+     * Full resolution this phone is still holding back, per item, for the items the
+     * rider sent. The sync screen says this out loud when everything else is done:
+     * "everything queued is on the device" was true and still let a rider believe a
+     * document went whole, when its 1:1 level had never been asked for and the
+     * device's zoom ended on "not on the card" (T-2123, board A, 2026-11-30).
+     * An item already asked for at full resolution is not held, it is pending.
+     */
+    fun heldOnPhone(): Map<String, Long> {
+        val out = LinkedHashMap<String, Long>()
+        for (a in plan) {
+            val id = a.itemId ?: continue
+            if (a.cls != SyncClass.ONE_TO_ONE || id !in wanted || id in full || isConfirmed(a)) continue
+            out[id] = (out[id] ?: 0L) + a.bytes.toLong()
+        }
+        return out
+    }
+
     /** Bytes this item is holding back until the rider asks for full resolution. */
     fun deferredBytes(itemId: String): Long =
         plan.filter { it.itemId == itemId && it.cls == SyncClass.ONE_TO_ONE && !isConfirmed(it) }

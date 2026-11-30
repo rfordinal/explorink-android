@@ -594,7 +594,14 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
         tvPending.text = when {
             totals.failedAssets > 0 ->
                 getString(R.string.sync_pending_failed, bytes(totals.pendingBytes), totals.failedAssets)
-            totals.pendingBytes == 0L -> getString(R.string.sync_everything_sent)
+            totals.pendingBytes == 0L -> q.heldOnPhone().let { held ->
+                // "Everything is on the device" is only the whole truth when no
+                // full resolution is held back; otherwise the rider is told what
+                // stayed here and where to send it from (T-2123).
+                if (held.isEmpty()) getString(R.string.sync_everything_sent)
+                else resources.getQuantityString(R.plurals.sync_sent_full_held, held.size,
+                    held.size, bytes(held.values.sum()))
+            }
             else -> getString(R.string.sync_pending, bytes(totals.pendingBytes))
         }
         // Measured first, constant second. The constant said "roughly a minute or two"

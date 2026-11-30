@@ -147,4 +147,32 @@ class WalletSyncDeferralTest {
         assertTrue(q.pending().none { it.cls == SyncClass.ONE_TO_ONE })
         assertTrue(q.deferredBytes(item.id) > 0L)
     }
+
+    @Test
+    fun held_on_phone_names_a_sent_item_whose_full_resolution_never_went() {
+        val (store, item) = greyItem()
+        val q = SyncFixtures.queue(store)
+        assertTrue("nothing sent, nothing held", q.heldOnPhone().isEmpty())
+        q.queue(item.id)
+        while (true) {
+            val a = q.takeNext() ?: break
+            q.confirm(a, "test", 1L)
+            q.release()
+        }
+        val held = q.heldOnPhone()
+        assertEquals(setOf(item.id), held.keys)
+        assertEquals(q.deferredBytes(item.id), held[item.id])
+        assertTrue("held bytes are real bytes", held.getValue(item.id) > 0L)
+
+        // Asked for: no longer held, it is pending. Sent: gone from both.
+        q.requestFullQuality(item.id)
+        assertTrue(q.heldOnPhone().isEmpty())
+        while (true) {
+            val a = q.takeNext() ?: break
+            q.confirm(a, "test", 1L)
+            q.release()
+        }
+        assertTrue(q.heldOnPhone().isEmpty())
+        assertEquals(0L, q.deferredBytes(item.id))
+    }
 }
