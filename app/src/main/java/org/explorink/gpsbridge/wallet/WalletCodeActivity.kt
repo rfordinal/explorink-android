@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.os.Bundle
 import org.explorink.gpsbridge.R
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -88,11 +89,41 @@ class WalletCodeActivity : Activity() {
             setTextColor(getColor(R.color.ui_graphite))
             setPadding(px(16), px(4), px(16), px(4))
         }
+        // The numbers (module size, quiet zone, asset id) go behind Technical
+        // details, closed, like the dump on the document screen and the log on the
+        // send screen: the sentence above is what a rider needs at a counter.
         val meta = TextView(this).apply {
             typeface = resources.getFont(R.font.ibm_plex_mono_regular)
             textSize = 11f
             setTextColor(getColor(R.color.ui_ash))
             setPadding(px(16), 0, px(16), px(8))
+            visibility = View.GONE
+        }
+        val chevron = ImageView(this).apply {
+            setImageResource(R.drawable.ic_chevron_right)
+            imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.ui_ash))
+            layoutParams = LinearLayout.LayoutParams(px(24), px(24))
+        }
+        val techToggle = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(px(16), 0, px(16), 0)
+            val tv = android.util.TypedValue()
+            theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true)
+            setBackgroundResource(tv.resourceId)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(48))
+            addView(TextView(this@WalletCodeActivity).apply {
+                setText(R.string.technical_details)
+                textSize = 15f
+                setTextColor(getColor(R.color.ui_graphite))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            addView(chevron)
+            setOnClickListener {
+                val open = meta.visibility != View.VISIBLE
+                meta.visibility = if (open) View.VISIBLE else View.GONE
+                chevron.rotation = if (open) 90f else 0f
+            }
         }
         val image = ImageView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -102,6 +133,7 @@ class WalletCodeActivity : Activity() {
         }
         root.addView(bar)
         root.addView(caption)
+        root.addView(techToggle)
         root.addView(meta)
         root.addView(image)
         setContentView(root)
