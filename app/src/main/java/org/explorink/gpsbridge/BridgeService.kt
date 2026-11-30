@@ -78,6 +78,9 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
 
         /** `info` answers in well under a second on a live console. */
         private const val PANEL_PROBE_TIMEOUT_MS = 4_000L
+
+        /** See [panelProbeGiveUp]. */
+        private const val PANEL_PROBE_GIVE_UP_MS = 60_000L
         private const val PREF_TILE_FORMAT = "device_tile_format"
         const val ACTION_START_RECORDING = "org.explorink.gpsbridge.START_REC"
         const val ACTION_STOP_RECORDING = "org.explorink.gpsbridge.STOP_REC"
@@ -1208,6 +1211,22 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
     }
 
     /**
+     * The one timer that does end the probe, and only after a minute. A map can
+     * drop the `OK`'s notification (MapActivity's sendCommandReply can fail), and
+     * that `OK` then never arrives, so without this the probe would hold pins and
+     * the outbox off until the link dropped. A late `OK` -- the reason the 4 s
+     * timer no longer ends anything -- does not come a minute late from a live
+     * console (review, 2026-11-30).
+     */
+    private val panelProbeGiveUp = Runnable {
+        if (panelProbe != null) {
+            addEvent("panel probe given up after ${PANEL_PROBE_GIVE_UP_MS / 1000} s")
+            endPanelProbe()
+            onChannelFree()
+        }
+    }
+
+    /**
      * One `info`, once per link, to learn the panel before the rider imports.
      *
      * **Only on a quiet channel.** Every conversation here ends on a plain `OK`,
@@ -1215,7 +1234,8 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
      * and while it runs the device's own asks are deferred exactly as for the
      * outbox ([onCommandLine]), and a pin command or an outbox round is refused
      * ([pinBlocker], [outboxGate]). It stays open until its own `OK` or `ERR`, or
-     * until the link drops -- never until a timer ([panelProbeTimeout] says why).
+     * until the link drops, or after a minute ([panelProbeGiveUp]) -- never on the
+     * 4 s timer ([panelProbeTimeout] says why).
      * Skipped, not retried: the outbox's own `info` carries the same line and is
      * captured whoever asked.
      */
@@ -1238,11 +1258,13 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
             return
         }
         main.postDelayed(panelProbeTimeout, PANEL_PROBE_TIMEOUT_MS)
+        main.postDelayed(panelProbeGiveUp, PANEL_PROBE_GIVE_UP_MS)
     }
 
     private fun endPanelProbe() {
         panelProbe = null
         main.removeCallbacks(panelProbeTimeout)
+        main.removeCallbacks(panelProbeGiveUp)
         main.removeCallbacks(panelProbeStart)
     }
 

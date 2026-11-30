@@ -249,6 +249,21 @@ class PanelHandshakeTest {
     }
 
     @Test
+    fun an_unknown_name_without_numbers_is_refused_at_the_parse() {
+        val text = Wallet(WalletFormat.MANIFEST_FORMAT_VERSION, 1, "x4", emptyList()).toManifestJson()
+            .replace("\"name\": \"x4\"", "\"name\": \"zz\"")
+            .replace(Regex("\"width\": \\d+,?\\s*"), "")
+            .replace(Regex("\"height\": \\d+,?\\s*"), "")
+        assertTrue(text.contains("\"zz\"") && !text.contains("\"width\""))
+        try {
+            Wallet.fromManifestJson(text)
+            fail("a panel with no name this app knows and no numbers parsed")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message!!.contains("zz"))
+        }
+    }
+
+    @Test
     fun a_panel_unknown_by_name_round_trips_through_the_manifest() {
         val odd = Panels.fromField("other,1024,600,128,76800")!!
         val w = wallet(odd, 1)

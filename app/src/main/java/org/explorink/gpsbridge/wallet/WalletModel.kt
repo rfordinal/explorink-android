@@ -457,6 +457,11 @@ data class Wallet(
             // other numbers must not read back as the known panel (T-185 review).
             val w = Json.asIntOrNull(po["width"])
             val h = Json.asIntOrNull(po["height"])
+            // An unknown name with no numbers names no panel at all: refused here, at
+            // the parse, as before -- not later in the `panel` getter.
+            require(Panels.known(name) != null || (w != null && h != null)) {
+                "manifest panel '$name' has no width/height"
+            }
             val resolved = if (w != null && h != null) Panels.resolve(name, w, h) else null
             val spec = if (resolved == null || resolved === Panels.known(name)) null else resolved
             return Wallet(
