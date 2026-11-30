@@ -2,7 +2,10 @@ package org.explorink.gpsbridge.wallet
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ComponentName
 import android.content.Intent
+import android.content.ServiceConnection
+import android.os.IBinder
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -18,6 +21,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import org.explorink.gpsbridge.BridgeService
 import org.explorink.gpsbridge.MainThread
 import org.explorink.gpsbridge.R
 
@@ -53,6 +57,48 @@ class WalletActivity : Activity() {
     private lateinit var btnImport: Button
     private lateinit var btnImportEmpty: Button
     private lateinit var list: LinearLayout
+    private lateinit var panelNotice: View
+    private lateinit var tvPanelNotice: TextView
+
+    /**
+     * The running service, if any, for the connected board's address and its live
+     * panel answer (T-185). Bound without `BIND_AUTO_CREATE`: opening the wallet
+     * must not start a BLE service, and with none running the per-board record is
+     * the answer.
+     */
+    private var bridge: BridgeService? = null
+    private val conn = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            bridge = (binder as? BridgeService.LocalBinder)?.service
+            board = boardPanel()
+            render()
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            bridge = null
+            board = boardPanel()
+            render()
+        }
+    }
+
+    /**
+     * [boardPanel] as of the last resume or service change. [render] runs at 1 Hz
+     * during a sync and must not read two files a tick; the import reads it fresh.
+     */
+    private var board: PanelProfile? = null
+    private val boardPanels: BoardPanels by lazy { WalletImporter.boardPanels(this) }
+    private val pairings by lazy { WalletImporter.syncPairings(this) }
+
+    /**
+     * The board this wallet goes to, in the maintainer's order: the connected one,
+     * else the only paired one, else nobody (state 3). [WalletPanelChoice.boardPanel].
+     */
+    private fun boardPanel(): PanelProfile? = WalletPanelChoice.boardPanel(
+        connectedAddress = bridge?.connectedDeviceAddress(),
+        live = bridge?.livePanel,
+        pairedAddresses = pairings.devices().keys,
+        record = boardPanels::panelOf,
+    )
 
     /**
      * Redraw while a sync is running. 1 Hz, the same cadence the pins screen uses, and
@@ -103,6 +149,9 @@ class WalletActivity : Activity() {
         btnImport = findViewById(R.id.btnWalletImport)
         btnImportEmpty = findViewById(R.id.btnWalletImportEmpty)
         list = findViewById(R.id.walletList)
+        panelNotice = findViewById(R.id.walletPanelNotice)
+        tvPanelNotice = findViewById(R.id.tvWalletPanelNotice)
+        bindService(Intent(this, BridgeService::class.java), conn, 0)
         findViewById<ImageButton>(R.id.btnWalletBack).setOnClickListener { finish() }
         btnImport.setOnClickListener { pickImages() }
         btnImportEmpty.setOnClickListener { pickImages() }
@@ -124,10 +173,20 @@ class WalletActivity : Activity() {
     override fun onResume() {
         super.onResume()
         loadedWallet = null
+        board = boardPanel()
         render()
         refreshStates()
         main.removeCallbacks(tick)
         tick.run()
+    }
+
+    override fun onDestroy() {
+        try {
+            unbindService(conn)
+        } catch (e: IllegalArgumentException) {
+            // Never bound; nothing to undo.
+        }
+        super.onDestroy()
     }
 
     override fun onPause() {
@@ -330,8 +389,11 @@ class WalletActivity : Activity() {
         btnImportEmpty.isEnabled = false
         tvBusy.visibility = View.VISIBLE
         tvBusy.text = getString(R.string.wallet_rendering_pages, uris.size)
+        // Read on this thread, before the worker starts: the dither is decided here
+        // and cannot be undone (T-185).
+        val board = boardPanel()
         Thread({
-            val outcome = WalletImporter.importImages(this, store, uris, title, grey, tone) { p ->
+            val outcome = WalletImporter.importImages(this, store, uris, title, grey, tone, board) { p ->
                 MainThread.post {
                     tvBusy.text = getString(R.string.wallet_import_progress,
                         p.page, p.pages, p.asset, p.assets)
@@ -350,6 +412,15 @@ class WalletActivity : Activity() {
                             Toast.LENGTH_LONG).show()
                         render()
                         openItem(i.id)
+                    }
+                    is WalletImporter.Outcome.PanelMismatch -> {
+                        val m = outcome.mismatch
+                        AlertDialog.Builder(this)
+                            .setTitle(R.string.wallet_panel_mismatch_title)
+                            .setMessage(getString(R.string.wallet_panel_mismatch_import,
+                                m.wallet.sizeLabel, m.board.sizeLabel))
+                            .setPositiveButton(R.string.ok, null)
+                            .show()
                     }
                     is WalletImporter.Outcome.Failed -> {
                         Log.w(TAG, "import failed: ${outcome.message}")
@@ -396,6 +467,14 @@ class WalletActivity : Activity() {
         emptyBlock.visibility = if (empty) View.VISIBLE else View.GONE
         content.visibility = if (empty) View.GONE else View.VISIBLE
         tvHead.text = headline(wallet, q)
+        // T-185, state 2. Shown, never resolved for the rider: no source page is
+        // kept, so the only remedy is importing the pages again for this device.
+        val m = WalletPanelChoice.mismatch(wallet, board)
+        panelNotice.visibility = if (m != null) View.VISIBLE else View.GONE
+        if (m != null) {
+            tvPanelNotice.text = getString(R.string.wallet_panel_mismatch_body,
+                m.wallet.sizeLabel, m.board.sizeLabel)
+        }
 
         // Rebuild only when the set of documents or their order changed. A tick is the
         // common case and it touches text and one bar per row.

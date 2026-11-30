@@ -1,5 +1,8 @@
 package org.explorink.gpsbridge
 
+import org.explorink.gpsbridge.wallet.PanelProfile
+import org.explorink.gpsbridge.wallet.Panels
+
 /**
  * What the device answers to `info`, read off its `INFO key=value` lines.
  *
@@ -36,6 +39,17 @@ data class DeviceInfo(
     val connIntervalMs: Int?,
     /** Every `INFO key=value` of the reply, unparsed, in arrival order. */
     val values: Map<String, String> = emptyMap(),
+    /**
+     * The panel the board draws on, from `INFO panel=name,width,height,rowBytes,assetBytes`
+     * (T-185), or null when it did not say.
+     *
+     * **Null is "has not said", not "x4".** A firmware before T-185, or a build with
+     * no wallet (`env:simulator`), writes no line, and a line whose numbers do not
+     * add up is treated the same way ([Panels.fromField]). A name this app does not
+     * know still yields a profile, built from the numbers -- they are the answer,
+     * the name is a label.
+     */
+    val panel: PanelProfile? = null,
 ) {
 
     /**
@@ -85,6 +99,19 @@ data class DeviceInfo(
          * nothing to send must not send this at all.
          */
         fun pushCommand(count: Int): String = "push $count"
+
+        /**
+         * Whether [line] ends an `info` asked on a channel nothing else is using:
+         * fed to [r], it completed the reply (`OK`), or it is an `ERR`, which is
+         * a terminator on its own and which [Reader.feed] reports as not-mine.
+         * A device ask (`NEED_TILES ...`) or an `INFO` line does not end it.
+         * BridgeService's panel probe (T-185) holds every other conversation off
+         * while it is open, so the first terminator is the probe's.
+         */
+        fun endsSoleInfo(r: Reader, line: String): Boolean {
+            val mine = r.feed(line)
+            return (mine && r.complete) || line.trim().startsWith("ERR")
+        }
 
         /** The device's own bound on `push <n>` (`MapCommandParser.h`). */
         const val MAX_PUSH_COUNT = 4096
@@ -154,6 +181,7 @@ data class DeviceInfo(
             mtu = fields["mtu"]?.toIntOrNull(),
             connIntervalMs = fields["conn_interval_ms"]?.toIntOrNull(),
             values = LinkedHashMap(fields),
+            panel = Panels.fromField(fields["panel"]),
         )
     }
 }

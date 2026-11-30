@@ -25,6 +25,16 @@
     <string name="ok">OK</string>
     <string name="wallet_import_done">%1$s imported</string>
     <string name="wallet_import_failed">Import failed</string>
+    <!-- T-185. One wallet is built for one screen size, and a document cannot be
+         redrawn for another later: the phone keeps no source pages. So these name
+         both sizes and the only remedy. A size, never a device model (Outline
+         "Zakázané", item 3). -->
+    <string name="wallet_panel_mismatch_title">Made for another screen</string>
+    <string name="wallet_panel_mismatch_body">These documents were made for a %1$s screen. Your device has a %2$s screen and cannot show them. Import the pages again for this device.</string>
+    <string name="wallet_panel_mismatch_import">The documents in the wallet were made for a %1$s screen, and your device has a %2$s screen. One wallet holds one screen size. Delete these documents, then import the pages again for this device.</string>
+    <string name="wallet_panel_mismatch_sync">Nothing sent. These documents were made for a %1$s screen and your device has a %2$s screen. Import the pages again for this device.</string>
+    <string name="wallet_panel_refused">The device has a %1$s screen and refused documents made for %2$s. Import the pages again for this device.</string>
+    <string name="wallet_panel_refused_bare">The device refused these documents: they were made for another screen. Import the pages again for this device.</string>
     <string name="wallet_documents_label">Documents</string>
     <string name="wallet_empty_title">Nothing in the wallet yet</string>
     <string name="wallet_empty_body">Share photos of your documents from any app, or import them here.</string>

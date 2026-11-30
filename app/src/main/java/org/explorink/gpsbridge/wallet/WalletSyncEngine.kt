@@ -61,6 +61,13 @@ class WalletSyncEngine(
 
         fun onAssetFailed(a: SyncAsset, reason: String) {}
 
+        /**
+         * The device refused an asset as built for another panel (T-185). [reason]
+         * is its words, which since T-185 carry its panel
+         * (`ERR wrong panel t5s3,960,540,120,64800`); the run has already stopped.
+         */
+        fun onWrongPanel(reason: String) {}
+
         /** Nothing left to do, or stopped. [reason] is for the log and the screen. */
         fun onSyncFinished(confirmed: Int, failed: Int, remaining: Int, reason: String) {}
 
@@ -299,6 +306,15 @@ class WalletSyncEngine(
                 persist(queue)
                 listener.onAssetFailed(a, reason)
                 listener.onQueueChanged()
+                // One panel per wallet, so the device refuses every asset after this
+                // one too. Stopping here is the rule "do not send assets that are
+                // going to be refused" (T-185), applied to the one answer that
+                // arrives inside the wallet connection.
+                if (Panels.isWrongPanel(reason)) {
+                    listener.onWrongPanel(reason)
+                    finish("${t.label}: $reason")
+                    return
+                }
                 if (!retryable) {
                     finish("${t.label}: $reason")
                     return

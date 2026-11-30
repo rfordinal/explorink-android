@@ -23,6 +23,7 @@ import java.util.zip.GZIPInputStream
  *     wallet-parity-tiles/  --tiles, the pre-design-B shape
  *     wallet-parity-grey/   --grey, the per-document four-level grey assets
  *     wallet-parity-enc/    --key (checked by `WalletCryptoParityTest`)
+ *     wallet-parity-t5s3/   --panel t5s3, the default output for the 960x540 panel
  *
  * Each holds `files.json` (per-file size, sha256 and 32-byte header, plus the run
  * parameters) and the manifest verbatim. The input page lives once, in
@@ -67,6 +68,13 @@ class WalletParityTest {
          * device cannot match.
          */
         const val PHOTO = "wallet-parity-photo"
+
+        /**
+         * `--panel t5s3` (T-185). The tree the phone builds once a T5 S3 Pro has said
+         * its panel. A t5s3 asset the device accepts is one that equals the
+         * generator's, so this is the whole point of that task.
+         */
+        const val T5S3 = "wallet-parity-t5s3"
 
         /** Where the shared input page lives. */
         const val INPUT = "wallet-parity"
@@ -252,6 +260,83 @@ class WalletParityTest {
     }
 
     @Test
+    fun every_asset_file_is_byte_identical_for_the_t5s3_panel() {
+        val fx = Fixture(T5S3)
+        assertEquals("t5s3", fx.panel.name)
+        assertEquals(960, fx.panel.width)
+        assertEquals(540, fx.panel.height)
+        assertEquals(120, fx.panel.rowBytes)
+        assertEquals(64_800, fx.panel.assetBytes)
+        assertEveryFileMatches(fx)
+    }
+
+    @Test
+    fun the_t5s3_tree_is_not_the_x4_tree() {
+        // Otherwise the test above passes by building x4 twice. The asset id recipe
+        // carries the panel name, so no path may be shared. The bytes are shared in
+        // exactly one place: the 1:1 page image has no grid in it and is the same
+        // picture on every panel (WalletAsset.h, "One level's whole-page image"),
+        // so it is the one asset expected to match; the fit and detail levels are
+        // drawn for the panel and must differ.
+        val x4 = Fixture(DEFAULT).files
+        val t5 = Fixture(T5S3).files
+        val x4Paths = x4.map { Json.asString(it["path"]) }.toSet()
+        assertTrue("a t5s3 path equals an x4 path",
+            t5.none { Json.asString(it["path"]) in x4Paths })
+        val x4Sums = x4.map { Json.asString(it["sha256"]) }.toSet()
+        val sharedDats = t5.filter { Json.asString(it["path"]).endsWith(".dat") &&
+            Json.asString(it["sha256"]) in x4Sums }
+        assertEquals("only the 1:1 page image may be the same bytes", 1, sharedDats.size)
+        assertEquals("the shared one is the biggest, the 1:1 level",
+            t5.filter { Json.asString(it["path"]).endsWith(".dat") }.maxOf { Json.asInt(it["size"]) },
+            Json.asInt(sharedDats[0]["size"]))
+        assertTrue(Fixture(T5S3).manifestText().contains("\"name\": \"t5s3\""))
+    }
+
+    /**
+     * The path the app actually takes (T-185): the board said `t5s3`, the wallet is
+     * empty, so [WalletPanelChoice] picks the board's panel, the store renders with it
+     * and writes the manifest. The tree on disk must be the generator's, file for
+     * file and the manifest as text.
+     */
+    @Test
+    fun a_store_import_for_a_board_that_said_t5s3_writes_the_generators_tree() {
+        val fx = Fixture(T5S3)
+        val root = java.nio.file.Files.createTempDirectory("t5s3-parity").toFile()
+        try {
+            val store = WalletStore(root)
+            val board = Panels.fromField("t5s3,960,540,120,64800")
+            val choice = WalletPanelChoice.forImport(store.load(), board)
+            assertEquals(WalletPanelChoice.Import.Build(Panels.T5S3, fromBoard = true), choice)
+            val panel = (choice as WalletPanelChoice.Import.Build).panel
+            val item = store.pipeline(panel = panel).buildItem(
+                itemId = WalletFormat.itemIdFor(fx.title, listOf(fx.sourceName)),
+                title = fx.title,
+                createdAt = Json.asString(fx.run["createdAt"]),
+                sortOrder = 0,
+                sources = listOf(WalletPipeline.PageSource(
+                    gray = fx.page(), name = fx.sourceName,
+                    dpiX = fx.source["dpiX"] as Double?, dpiY = fx.source["dpiY"] as Double?)),
+                sink = store.sink(),
+                paper = Json.asString(fx.run["paper"]),
+                version = Json.asInt(fx.run["version"]),
+            )
+            store.addItem(item, listOf(fx.sourceName), panel)
+            assertEquals("manifest", fx.manifestText(),
+                java.io.File(store.treeDir, "manifest.json").readText())
+            for (f in fx.files) {
+                val path = Json.asString(f["path"])
+                val ours = java.io.File(store.treeDir, path)
+                assertTrue("missing $path", ours.isFile)
+                assertEquals("$path sha256", Json.asString(f["sha256"]), sha256(ours.readBytes()))
+            }
+            assertEquals("t5s3", store.load().panelName)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun the_photo_tone_actually_produced_different_bytes_than_the_document_tone() {
         // Otherwise the test above passes by drawing the same thing twice, which is how
         // a "parity" suite ends up proving nothing.
@@ -313,7 +398,7 @@ class WalletParityTest {
 
     @Test
     fun the_manifest_is_byte_identical_as_text() {
-        for (dir in listOf(DEFAULT, TILES, GREY)) {
+        for (dir in listOf(DEFAULT, TILES, GREY, T5S3)) {
             val fx = Fixture(dir)
             val (item, _) = fx.build()
             val ours = fx.ourManifest(item)
@@ -325,7 +410,7 @@ class WalletParityTest {
 
     @Test
     fun the_manifest_survives_a_round_trip_through_our_own_parser() {
-        for (dir in listOf(DEFAULT, TILES, GREY)) {
+        for (dir in listOf(DEFAULT, TILES, GREY, T5S3)) {
             val theirs = Fixture(dir).manifestText()
             assertEquals(dir, theirs, Wallet.fromManifestJson(theirs).toManifestJson())
         }

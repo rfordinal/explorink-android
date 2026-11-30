@@ -371,8 +371,16 @@ data class Wallet(
      * rewritten as ours.
      */
     val crypto: Map<String, Any?>? = null,
+    /**
+     * The panel's geometry when the name alone cannot give it: a panel this app
+     * does not know by name, built from the numbers the device sent (T-185). Read
+     * back from the manifest's own `panel` object, which always carries the
+     * numbers. Null means "the name is a known one", which is every wallet built
+     * before T-185.
+     */
+    val panelSpec: PanelProfile? = null,
 ) {
-    val panel: PanelProfile get() = Panels.byName(panelName)
+    val panel: PanelProfile get() = panelSpec ?: Panels.byName(panelName)
 
     /**
      * Which manifest file this wallet is written as. **Not a cosmetic difference**:
@@ -440,12 +448,29 @@ data class Wallet(
                 throw IllegalArgumentException(
                     "manifest formatVersion $fv, expected ${WalletFormat.MANIFEST_FORMAT_VERSION}")
             }
+            val po = Json.asMap(o["panel"])
+            val name = Json.asString(po["name"])
+            // The manifest's own numbers win, as they do for a board's answer: it is
+            // the only record of what its assets were dithered for. A known name
+            // with its own numbers resolves to the known profile and needs no spec,
+            // which keeps every pre-T-185 manifest byte-identical; a known name with
+            // other numbers must not read back as the known panel (T-185 review).
+            val w = Json.asIntOrNull(po["width"])
+            val h = Json.asIntOrNull(po["height"])
+            // An unknown name with no numbers names no panel at all: refused here, at
+            // the parse, as before -- not later in the `panel` getter.
+            require(Panels.known(name) != null || (w != null && h != null)) {
+                "manifest panel '$name' has no width/height"
+            }
+            val resolved = if (w != null && h != null) Panels.resolve(name, w, h) else null
+            val spec = if (resolved == null || resolved === Panels.known(name)) null else resolved
             return Wallet(
                 formatVersion = fv,
                 walletVersion = Json.asInt(o["walletVersion"]),
-                panelName = Json.asString(Json.asMap(o["panel"])["name"]),
+                panelName = name,
                 items = Json.asList(o["items"]).map { WalletItem.fromJson(Json.asMap(it)) },
                 crypto = o["crypto"]?.let { Json.asMap(it) },
+                panelSpec = spec,
             )
         }
     }

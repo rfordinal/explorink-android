@@ -165,6 +165,7 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
             note(getString(R.string.sync_n_nothing_pending))
             return
         }
+        if (panelMismatchBlocks(null)) return
         val t = controller.wifiTransport(host)
         startWith(t, "wifi host=$host")
     }
@@ -211,6 +212,7 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
             note(getString(R.string.sync_n_not_connected))
             return
         }
+        if (panelMismatchBlocks(b)) return
         val deviceKey = pairings.deviceKey(address)
         if (deviceKey == null) {
             note(getString(R.string.sync_n_not_paired, address))
@@ -238,6 +240,28 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
         // The handshake keeps its own copy (NoiseInitiator); this unwrapped one is
         // not needed past the call.
         phoneKey.fill(0)
+    }
+
+    private val boardPanels: BoardPanels by lazy { WalletImporter.boardPanels(this) }
+
+    /**
+     * T-185, state 2: the board has said a panel this wallet is not built for, so
+     * every asset would be refused. Nothing is opened or sent; the rider is told
+     * both sizes and the only remedy. State 3 (nobody said) returns false and the
+     * sync runs as before, with the device's own refusal as the message.
+     */
+    private fun panelMismatchBlocks(b: BridgeService?): Boolean {
+        val wallet = loadedWallet ?: store.load().also { loadedWallet = it }
+        val board = WalletPanelChoice.boardPanel(
+            connectedAddress = b?.connectedDeviceAddress(),
+            live = b?.livePanel,
+            pairedAddresses = pairings.devices().keys,
+            record = boardPanels::panelOf,
+        )
+        val m = WalletPanelChoice.mismatch(wallet, board) ?: return false
+        append("panel mismatch: wallet ${m.wallet} board ${m.board}")
+        panelNotice(getString(R.string.wallet_panel_mismatch_sync, m.wallet.sizeLabel, m.board.sizeLabel))
+        return true
     }
 
     /** A device refusal, in words the rider can act on. Exact text stays in the log. */
@@ -423,6 +447,21 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
     /** The rider was shown the conflict and pressing sync again means "do it". */
     private var conflictAccepted = false
 
+    /**
+     * A panel mismatch, as a dialog and not a toast (T-185). A toast shows two lines
+     * and the sentence that matters -- both sizes and the only remedy -- is longer;
+     * on the S10, 2026-11-30, it was cut after "a 800 x 480 scree...".
+     */
+    private fun panelNotice(text: String) {
+        append(text)
+        if (isFinishing || isDestroyed) return
+        android.app.AlertDialog.Builder(this)
+            .setTitle(R.string.wallet_panel_mismatch_title)
+            .setMessage(text)
+            .setPositiveButton(R.string.ok, null)
+            .show()
+    }
+
     private fun note(text: String) {
         append(text)
         Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
@@ -439,6 +478,22 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
 
     override fun onManifestConflict(conflict: ManifestConflict) {
         render()
+    }
+
+    /**
+     * The board refused an asset for its panel and the run stopped. Since T-185 the
+     * refusal names the board's panel: remember it for this board, so the next
+     * import builds for it and the wallet screen can say what is wrong.
+     */
+    override fun onWrongPanel(reason: String) {
+        // Only a BLE refusal is the BLE-connected board's own answer. A Wi-Fi
+        // sync can be talking to another board than the one on the radio, and
+        // recording its panel under that address would be a guess (T-185 review).
+        if (controller.engine.transport?.name == "ble") bridge?.noteWalletRefusal(reason)
+        val board = Panels.fromRefusal(reason)
+        val wallet = loadedWallet ?: store.load()
+        panelNotice(if (board != null) getString(R.string.wallet_panel_refused, board.sizeLabel, wallet.panel.sizeLabel)
+            else getString(R.string.wallet_panel_refused_bare))
     }
 
     override fun onChanged() {

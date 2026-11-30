@@ -150,7 +150,7 @@ class WalletCodeActivity : Activity() {
         }
         tvTitle.text = getString(R.string.code_title, WalletBadge.symbology(code.symbology))
 
-        val panel = Panels.byName(wallet.panelName)
+        val panel = wallet.panel
         val file = store.assetFile(code.assetId, "dat")
         val bytes = try {
             file.readBytes()
