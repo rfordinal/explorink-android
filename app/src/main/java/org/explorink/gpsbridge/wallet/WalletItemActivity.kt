@@ -9,7 +9,9 @@ import android.widget.Toast
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -41,6 +43,14 @@ class WalletItemActivity : Activity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_wallet_item)
         findViewById<ImageButton>(R.id.btnItemBack).setOnClickListener { finish() }
+        // Technical details start closed; the chevron turns down when open, the
+        // spec's disclosure affordance.
+        findViewById<View>(R.id.itemTechToggle).setOnClickListener {
+            val body = findViewById<TextView>(R.id.tvItemBody)
+            val open = body.visibility != View.VISIBLE
+            body.visibility = if (open) View.VISIBLE else View.GONE
+            findViewById<ImageView>(R.id.ivItemTechChevron).rotation = if (open) 90f else 0f
+        }
         render()
     }
 
@@ -79,35 +89,39 @@ class WalletItemActivity : Activity() {
         val wallet = loadedWallet ?: store.load().also { loadedWallet = it }
         val item = itemId?.let { wallet.item(it) }
         val tvTitle = findViewById<TextView>(R.id.tvItemTitle)
-        val tvBody = findViewById<TextView>(R.id.tvItemBody)
+        val tvStatus = findViewById<TextView>(R.id.tvItemStatus)
         val btnDelete = findViewById<Button>(R.id.btnItemDelete)
 
         if (item == null) {
             tvTitle.setText(R.string.item_gone_title)
-            tvBody.setText(R.string.item_gone_body)
+            tvStatus.setText(R.string.item_gone_body)
             findViewById<LinearLayout>(R.id.itemCodes).removeAllViews()
+            for (id in intArrayOf(R.id.btnItemSend, R.id.btnItemUnqueue, R.id.btnItemFull,
+                    R.id.btnItemGrey, R.id.btnItemRename, R.id.btnItemUp, R.id.btnItemDown)) {
+                findViewById<Button>(id).isEnabled = false
+            }
             btnDelete.isEnabled = false
             return
         }
 
         tvTitle.text = item.title
         val st = syncStatus(item.id)
-        tvBody.text = describe(item, st)
-        val bar = findViewById<ProgressBar>(R.id.barItemSync)
-        bar.max = 1000
-        bar.progress = (st.fraction * 1000).toInt()
-        // Hidden for a document nothing has been sent for: an empty bar there reads as
-        // "sending, nothing through yet".
-        bar.visibility = if (st.fraction > 0f) android.view.View.VISIBLE else android.view.View.GONE
+        findViewById<TextView>(R.id.tvItemMeta).text = WalletBadge.meta(this, item)
+        WalletBadge.apply(findViewById(R.id.tvItemBadge), st)
+        tvStatus.text = statusText(item, st)
+        findViewById<TextView>(R.id.tvItemBody).text = describe(item, st)
+        renderProgress(st)
+        renderSend(item, st)
         renderGrey(item)
         renderFullQuality(item, st)
         renderRename(item)
+        renderMove(wallet, item)
         renderCodes(item)
         btnDelete.isEnabled = true
         btnDelete.setOnClickListener {
             AlertDialog.Builder(this)
                 .setTitle(getString(R.string.wallet_delete_title, item.title))
-                .setMessage(getString(R.string.item_delete_message, item.assetCount))
+                .setMessage(getString(R.string.item_delete_message))
                 .setPositiveButton(R.string.wallet_delete_yes) { _, _ ->
                     store.deleteItem(item.id)
                     finish()
@@ -115,6 +129,94 @@ class WalletItemActivity : Activity() {
                 .setNegativeButton(R.string.wallet_delete_no, null)
                 .show()
         }
+    }
+
+    /**
+     * Where the document stands, as a sentence a rider reads. One sentence per
+     * [SyncState], plus the two facts the badge cannot carry: full resolution held
+     * back on purpose, and the wallet index still owed (importing anything rewrites
+     * it, and the device reads the index, so a document whose own pages are all on
+     * the card is still not findable until it goes).
+     */
+    private fun statusText(item: WalletItem, st: WalletSyncQueue.ItemStatus): String {
+        val sb = StringBuilder(getString(when (st.state) {
+            SyncState.LOCAL_ONLY -> R.string.item_status_local
+            SyncState.QUEUED -> R.string.item_status_queued
+            SyncState.SYNCING -> R.string.item_status_syncing
+            SyncState.USABLE_ON_DEVICE -> R.string.item_status_usable
+            SyncState.FULL_QUALITY_SYNCING -> R.string.item_status_improving
+            SyncState.FULLY_SYNCED -> R.string.item_status_done
+            SyncState.ERROR ->
+                if (st.usable) R.string.item_status_error_usable else R.string.item_status_error
+        }))
+        if (st.state == SyncState.USABLE_ON_DEVICE && item.id !in store.loadState().fullQuality) {
+            sb.append(' ').append(getString(R.string.item_status_full_held))
+        }
+        if (!st.manifestConfirmed && st.assets > 0 && st.confirmedAssets == st.assets) {
+            sb.append(' ').append(getString(R.string.item_status_index_pending))
+        }
+        return sb.toString()
+    }
+
+    /** Determinate progress, only while this document is actually being sent. */
+    private fun renderProgress(st: WalletSyncQueue.ItemStatus) {
+        val box = findViewById<View>(R.id.itemProgress)
+        val sending = st.state == SyncState.SYNCING || st.state == SyncState.FULL_QUALITY_SYNCING
+        box.visibility = if (sending) View.VISIBLE else View.GONE
+        if (!sending) return
+        val bar = findViewById<ProgressBar>(R.id.barItemSync)
+        bar.max = 1000
+        bar.progress = (st.fraction * 1000).toInt()
+        findViewById<TextView>(R.id.tvItemProgress).text = getString(R.string.item_progress,
+            bytes((st.confirmedBytes + st.inFlightBytes).coerceAtMost(st.totalBytes)),
+            bytes(st.totalBytes))
+    }
+
+    /**
+     * The one primary: put this document on the device. It queues the document and
+     * opens Sync, because sending is a transport choice the rider makes there. Once
+     * queued, a secondary takes it back out; once fully on the device, neither shows.
+     */
+    private fun renderSend(item: WalletItem, st: WalletSyncQueue.ItemStatus) {
+        val queued = item.id in (WalletSyncSession.queue?.queuedItems ?: store.loadState().queued)
+        val send = findViewById<Button>(R.id.btnItemSend)
+        val unqueue = findViewById<Button>(R.id.btnItemUnqueue)
+        send.visibility = if (!queued && !st.state.isFullySynced) View.VISIBLE else View.GONE
+        unqueue.visibility = if (queued && !st.state.isFullySynced) View.VISIBLE else View.GONE
+        send.isEnabled = true
+        unqueue.isEnabled = true
+        send.setOnClickListener {
+            store.setQueued(item.id, true)
+            startActivity(Intent(this, WalletSyncActivity::class.java))
+        }
+        unqueue.setOnClickListener {
+            store.setQueued(item.id, false)
+            render()
+        }
+    }
+
+    /**
+     * Reorder, here rather than on the list row: it rewrites the manifest and
+     * nothing else, so the wallet index is pending again afterwards (brief section
+     * 40) and the status sentence says so.
+     */
+    private fun renderMove(wallet: Wallet, item: WalletItem) {
+        val at = wallet.items.indexOfFirst { it.id == item.id }
+        val up = findViewById<Button>(R.id.btnItemUp)
+        val down = findViewById<Button>(R.id.btnItemDown)
+        // Invisible, not disabled: a disabled quiet button draws the disabled outline,
+        // which turned "Move up" on the first document into the loudest control in the
+        // row (seen on the S10). INVISIBLE keeps the other two where they were.
+        up.visibility = if (at > 0) View.VISIBLE else View.INVISIBLE
+        down.visibility = if (at >= 0 && at < wallet.items.size - 1) View.VISIBLE else View.INVISIBLE
+        up.setOnClickListener { move(item.id, -1) }
+        down.setOnClickListener { move(item.id, 1) }
+    }
+
+    private fun move(itemId: String, delta: Int) {
+        store.moveItem(itemId, delta)
+        loadedWallet = null
+        render()
     }
 
     /**
@@ -137,10 +239,10 @@ class WalletItemActivity : Activity() {
                         ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                         topMargin = (8 * resources.displayMetrics.density).toInt()
                     }
-                    text = getString(R.string.item_code_button,
-                        page.id, code.id, code.symbology, code.orientation, code.moduleSize,
-                        getString(if (code.verified) R.string.item_code_verified
-                                  else R.string.item_code_unverified))
+                    text = getString(
+                        if (code.verified) R.string.item_code_button
+                        else R.string.item_code_button_unverified,
+                        code.symbology)
                     setOnClickListener {
                         startActivity(Intent(this@WalletItemActivity, WalletCodeActivity::class.java)
                             .putExtra(WalletCodeActivity.EXTRA_ITEM_ID, item.id)
@@ -256,12 +358,7 @@ class WalletItemActivity : Activity() {
         }
     }
 
-    /** kB and MB, never a raw byte count: this is a line a person reads. */
-    private fun bytes(n: Long): String = when {
-        n >= 1024L * 1024 -> "%.1f MB".format(n / (1024.0 * 1024.0))
-        n >= 1024 -> "%d kB".format(n / 1024)
-        else -> "$n B"
-    }
+    private fun bytes(n: Long): String = WalletBadge.bytes(n)
 
     private fun renderGrey(item: WalletItem) {
         val btn = findViewById<Button>(R.id.btnItemGrey)

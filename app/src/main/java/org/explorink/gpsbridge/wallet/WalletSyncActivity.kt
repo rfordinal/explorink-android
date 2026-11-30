@@ -107,6 +107,13 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
         logScroll = findViewById(R.id.syncLogScroll)
 
         findViewById<android.widget.ImageButton>(R.id.btnSyncBack).setOnClickListener { finish() }
+        findViewById<View>(R.id.syncTechToggle).setOnClickListener {
+            val tech = findViewById<View>(R.id.syncTech)
+            val open = tech.visibility != View.VISIBLE
+            tech.visibility = if (open) View.VISIBLE else View.GONE
+            findViewById<android.widget.ImageView>(R.id.ivSyncTechChevron).rotation =
+                if (open) 90f else 0f
+        }
 
         etHost.setText(getSharedPreferences(PREF, Context.MODE_PRIVATE)
             .getString(PREF_HOST, WalletWifiTransport.DEFAULT_HOST))
@@ -513,9 +520,17 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
             controller.engine.manifestConflict?.let {
                 getString(if (it.invisible) R.string.sync_head_invisible
                           else R.string.sync_head_mismatch)
-            } ?: "")
+            } ?: "") +
+            // The confirmed count and the per-class split are a maintainer's numbers,
+            // so they sit here under Technical details, not in the remains line.
+            "\n" + getString(R.string.sync_remains_confirmed, totals.confirmedAssets).removePrefix(", ") +
+            (q.pendingByClass().entries.takeIf { it.isNotEmpty() }?.joinToString(", ") {
+                "${it.key.label} ${bytes(it.value)}"
+            }?.let { "\n" + getString(R.string.sync_remains_class, it) } ?: "")
 
-        tvPending.text = getString(R.string.sync_pending, bytes(totals.pendingBytes))
+        tvPending.text = if (totals.pendingBytes == 0L && totals.failedAssets == 0)
+            getString(R.string.sync_everything_sent)
+        else getString(R.string.sync_pending, bytes(totals.pendingBytes))
         // Measured first, constant second. The constant said "roughly a minute or two"
         // for a job the arithmetic put at forty (`WalletSyncSession.etaText`), so the
         // constant is now only the answer before this run has measured anything, and it
@@ -524,16 +539,11 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
         val eta = measured
             ?: t?.estimateText(totals.pendingBytes)?.let { getString(R.string.sync_eta_estimate, it) }
             ?: ""
-        val byClass = q.pendingByClass().entries.joinToString(", ") {
-            "${it.key.label} ${bytes(it.value)}"
-        }
         tvRemains.text = buildString {
             append(getString(R.string.sync_remains, totals.pendingAssets, totals.totalAssets))
-            append(getString(R.string.sync_remains_confirmed, totals.confirmedAssets))
             if (totals.failedAssets > 0) {
                 append(getString(R.string.sync_remains_failed, totals.failedAssets))
             }
-            if (byClass.isNotEmpty()) append("\n" + getString(R.string.sync_remains_class, byClass))
             if (eta.isNotEmpty()) append("\n" + getString(R.string.sync_remains_eta, t?.label, eta))
         }
 
@@ -561,7 +571,7 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
         } else {
             val a = q.plan.firstOrNull { it.key == inFlight }
             val sent = q.sentBytes(inFlight)
-            getString(R.string.sync_sending, a?.cls?.label ?: "?", inFlight, sent, a?.bytes ?: 0)
+            getString(R.string.sync_sending, bytes(sent.toLong()), bytes((a?.bytes ?: 0).toLong()))
         }
 
         // Per-item states, so the screen and the list can never disagree: both read
@@ -584,7 +594,12 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
         while (lines.size > LOG_LINES) lines.removeAt(0)
         MainThread.post {
             render()
-            logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
+            // Follow the log only while Technical details is open; with it closed,
+            // jumping the page to the bottom on every line would pull the rider away
+            // from the buttons.
+            if (findViewById<View>(R.id.syncTech).visibility == View.VISIBLE) {
+                logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
+            }
         }
     }
 
