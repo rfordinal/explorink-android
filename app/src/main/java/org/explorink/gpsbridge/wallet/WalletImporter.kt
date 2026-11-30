@@ -52,11 +52,24 @@ object WalletImporter {
         return org.explorink.gpsbridge.wallet.sync.SyncPairings(dir, AndroidWalletKeyStore.syncVault(dir))
     }
 
+    /**
+     * What each board last said its panel is (T-185). Beside the pairing table and
+     * keyed the same way; not secret.
+     */
+    fun boardPanels(context: Context): BoardPanels = BoardPanels(File(context.filesDir, "sync"))
+
     class Progress(val page: Int, val pages: Int, val asset: Int, val assets: Int)
 
     sealed class Outcome {
         class Ok(val item: WalletItem, val wallet: Wallet, val millis: Long) : Outcome()
         class Failed(val message: String) : Outcome()
+
+        /**
+         * Nothing was rendered: the board has another panel than the wallet's
+         * documents (T-185, state 2). Its own outcome and not a [Failed] message, so
+         * the screen can say it in plain words with both sizes.
+         */
+        class PanelMismatch(val mismatch: WalletPanelChoice.Import.Mismatch) : Outcome()
     }
 
     /**
@@ -84,10 +97,24 @@ object WalletImporter {
          * document way posterises into bands (seen on the panel 2026-08-19).
          */
         tone: WalletPipeline.Tone = WalletPipeline.Tone.DOCUMENT,
+        /**
+         * The panel of the board these pages are for, or null when no board has said
+         * (state 3). Decided by the caller ([WalletPanelChoice.boardPanel]); this is
+         * the last moment it can matter, because the dither happens here and no
+         * source page survives it.
+         */
+        boardPanel: PanelProfile? = null,
         onProgress: (Progress) -> Unit = {},
     ): Outcome {
         if (uris.isEmpty()) return Outcome.Failed("nothing to import")
         val started = System.currentTimeMillis()
+        // Before any page is decoded: a mismatch costs the rider nothing yet.
+        val panel = when (val choice = WalletPanelChoice.forImport(store.load(), boardPanel)) {
+            is WalletPanelChoice.Import.Mismatch -> return Outcome.PanelMismatch(choice)
+            is WalletPanelChoice.Import.Build -> choice.panel
+        }
+        Log.i(TAG, "import for panel ${panel.name} ${panel.sizeLabel}" +
+            if (boardPanel == null) " (no board has said; default kept)" else " (the board's own answer)")
         return try {
             val loaded = ArrayList<ImageImport.Loaded>(uris.size)
             for (uri in uris) {
@@ -110,7 +137,7 @@ object WalletImporter {
             // exactly what the manifest said after a dialog let the two disagree
             // (2026-08-19).
             val effectiveTone = if (grey) tone else WalletPipeline.Tone.DOCUMENT
-            val pipeline = store.pipeline(grey = grey, tone = effectiveTone)
+            val pipeline = store.pipeline(grey = grey, tone = effectiveTone, panel = panel)
             val sources = loaded.map {
                 WalletPipeline.PageSource(it.gray, it.name, it.dpiX, it.dpiY,
                     codes = detectCodes(it))
@@ -130,7 +157,7 @@ object WalletImporter {
                     onProgress(Progress(page, sources.size, done, total))
                 },
             )
-            val wallet = store.addItem(item, names)
+            val wallet = store.addItem(item, names, panel)
             Log.i(TAG, "imported ${item.id} '${item.title}': ${item.pageCount} pages, " +
                 "${item.assetCount} assets, ${item.rawBytes} B raw, " +
                 (if (grey) "grey" else "1bpp") + ", tone=${effectiveTone.key}")

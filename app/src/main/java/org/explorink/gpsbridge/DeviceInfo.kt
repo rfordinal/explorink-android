@@ -1,5 +1,8 @@
 package org.explorink.gpsbridge
 
+import org.explorink.gpsbridge.wallet.PanelProfile
+import org.explorink.gpsbridge.wallet.Panels
+
 /**
  * What the device answers to `info`, read off its `INFO key=value` lines.
  *
@@ -36,6 +39,17 @@ data class DeviceInfo(
     val connIntervalMs: Int?,
     /** Every `INFO key=value` of the reply, unparsed, in arrival order. */
     val values: Map<String, String> = emptyMap(),
+    /**
+     * The panel the board draws on, from `INFO panel=name,width,height,rowBytes,assetBytes`
+     * (T-185), or null when it did not say.
+     *
+     * **Null is "has not said", not "x4".** A firmware before T-185, or a build with
+     * no wallet (`env:simulator`), writes no line, and a line whose numbers do not
+     * add up is treated the same way ([Panels.fromField]). A name this app does not
+     * know still yields a profile, built from the numbers -- they are the answer,
+     * the name is a label.
+     */
+    val panel: PanelProfile? = null,
 ) {
 
     /**
@@ -154,6 +168,7 @@ data class DeviceInfo(
             mtu = fields["mtu"]?.toIntOrNull(),
             connIntervalMs = fields["conn_interval_ms"]?.toIntOrNull(),
             values = LinkedHashMap(fields),
+            panel = Panels.fromField(fields["panel"]),
         )
     }
 }

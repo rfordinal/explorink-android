@@ -233,6 +233,48 @@ class WalletSyncEngineTest {
         assertFalse(e.running)
     }
 
+    /**
+     * T-185. One wallet is one panel, so a board that refused one asset as built for
+     * another panel refuses all of them: the run stops at the first, and the refusal
+     * reaches the listener with the board's panel in it.
+     */
+    @Test
+    fun a_wrong_panel_refusal_stops_the_run_and_says_so() {
+        val (store, q, rec) = rig()
+        val t = SyncFixtures.FakeTransport()
+        for (a in q.plan) t.failPaths[a.relPath] = Pair("ERR wrong panel t5s3,960,540,120,64800", true)
+        val said = ArrayList<String>()
+        val listener = object : WalletSyncEngine.Listener {
+            override fun onAssetFailed(a: SyncAsset, reason: String) = rec.onAssetFailed(a, reason)
+            override fun onSyncFinished(c: Int, f: Int, r: Int, reason: String) =
+                rec.onSyncFinished(c, f, r, reason)
+            override fun onWrongPanel(reason: String) {
+                said.add(reason)
+            }
+        }
+        val e = WalletSyncEngine(SyncFixtures.bytesOf(store), listener, clock = { 1L })
+        e.setQueue(q)
+        e.useTransport(t)
+        e.start()
+        assertEquals("one asset tried, not the whole queue", 1, t.sentPaths.size)
+        assertEquals(listOf("ERR wrong panel t5s3,960,540,120,64800"), said)
+        assertEquals(Panels.T5S3, Panels.fromRefusal(said[0]))
+        assertFalse(e.running)
+        assertEquals(1, rec.finishes)
+    }
+
+    @Test
+    fun a_bare_wrong_panel_from_an_older_board_stops_the_run_too() {
+        val (store, q, rec) = rig()
+        val t = SyncFixtures.FakeTransport()
+        for (a in q.plan) t.failPaths[a.relPath] = Pair("ERR wrong panel", true)
+        val e = engine(store, q, rec)
+        e.useTransport(t)
+        e.start()
+        assertEquals(1, t.sentPaths.size)
+        assertFalse(e.running)
+    }
+
     @Test
     fun a_transport_that_is_not_ready_never_starts() {
         val (store, q, rec) = rig()

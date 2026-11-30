@@ -67,6 +67,17 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
 
         /** App-private, and it holds one number: see [deviceTileFormat]. */
         private const val PREFS = "bridge"
+
+        private const val PANEL_INFO_PREFIX = "INFO panel="
+
+        /**
+         * After the outbox and the device's own first asks have had their turn: a
+         * sync screen sends NEED_TILES within a second of resubscribing.
+         */
+        private const val PANEL_PROBE_DELAY_MS = 3_000L
+
+        /** `info` answers in well under a second on a live console. */
+        private const val PANEL_PROBE_TIMEOUT_MS = 4_000L
         private const val PREF_TILE_FORMAT = "device_tile_format"
         const val ACTION_START_RECORDING = "org.explorink.gpsbridge.START_REC"
         const val ACTION_STOP_RECORDING = "org.explorink.gpsbridge.STOP_REC"
@@ -750,6 +761,11 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
             deferredNeedTiles = null
             deferredCheckTiles = null
             deferredNeedPoints = null
+            // The live panel belonged to this link, like the MTU: the next board may
+            // be another panel, and a stale live answer is worse than none. The
+            // per-board record ([BoardPanels]) keeps what this one said.
+            livePanel = null
+            endPanelProbe()
         }
         if (isConnected != wasConnected) {
             updatePowerState()
@@ -793,6 +809,9 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
                 // more connections than one, and a rider who has to press
                 // Continue on each of them has a queue in name only.
                 outboxController.onConnected()
+                // Which panel this board draws on (T-185), asked once per link and
+                // only when the channel is quiet -- see [askPanel].
+                main.postDelayed(panelProbeStart, PANEL_PROBE_DELAY_MS)
                 // Same reason as the line above: a route shared while the
                 // device was in a drawer goes out now, with the rider pressing
                 // nothing.
@@ -925,6 +944,21 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
         // conversation gate below, so it is never deferred alongside a
         // NEED_TILES/CHECK_TILES ask.
         MissingList.parseDiagonalM(line)?.let { lastKnownDiagonalM = it }
+        // `INFO panel=` from any `info` reply, whoever asked for it -- the outbox's
+        // own `info` carries it too. A one-shot value, captured ahead of the
+        // conversation gate like the two above (T-185).
+        if (line.trim().startsWith(PANEL_INFO_PREFIX)) notePanelInfo(line)
+        // The panel probe is a conversation like the others: its reply ends on
+        // the same plain `OK`.
+        panelProbe?.let { r ->
+            if (r.feed(line) && r.complete) {
+                endPanelProbe()
+                // Posted, not called: this very `OK` still runs down to the readers
+                // below, and an outbox started from here would read it as the end
+                // of its own `info`.
+                main.post { onChannelFree() }
+            }
+        }
 
         // One conversation at a time on this channel.
         //
@@ -979,6 +1013,13 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
         // scan too, but a scan is byte-range reads of the CDN and no BLE, so the
         // deferral it causes is seconds, not the twenty minutes the transfer
         // takes.
+        // The panel probe's `info` is one more conversation on this channel, for a
+        // few hundred ms at most (T-185). Same deferral, same reason.
+        if ((needTiles || checkTiles || needPoints) && panelProbe != null) {
+            addEvent("ask deferred: the device is being asked its panel")
+            deferAsk(needTiles, checkTiles, line)
+            return
+        }
         if ((needTiles || checkTiles || needPoints) && outboxController.busy) {
             addEvent("ask deferred: a map-area round is still running")
             deferAsk(needTiles, checkTiles, line)
@@ -1043,6 +1084,7 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
         // [onCommandLine]: replaying the ask into a live `info` or `push`
         // conversation is the collision, only from the other side.
         if (outboxController.busy) return
+        if (panelProbe != null) return
 
         val pending = listOfNotNull(deferredNeedTiles, deferredCheckTiles, deferredNeedPoints)
         if (pending.isEmpty()) return
@@ -1064,6 +1106,7 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
      * no-op when there is nothing due, so this cannot loop.
      */
     private fun onChannelFree() {
+        if (panelProbe != null) return
         runDeferredAsk()
         if (!anyAskDeferred()) outboxController.startDraining()
         // A route queued while a fetch was running goes out now. One file, a
@@ -1105,6 +1148,94 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
         }
         tileFetcher.onStatusLine(line)
         pointSync.onStatusLine(line)
+    }
+
+    // --- the board's panel (T-185) -----------------------------------------
+
+    /**
+     * What this link's board said its panel is, from `INFO panel=`. **Per
+     * connection**, cleared on teardown like the MTU. The wallet screens do not read
+     * it directly: they read [boardPanels], which every live answer is written into,
+     * because the board is usually not connected at import time and never answers
+     * `info` from its wallet screen (`docs/sync-channel.md`, "Where the channel
+     * lives").
+     */
+    var livePanel: org.explorink.gpsbridge.wallet.PanelProfile? = null
+        private set
+
+    private val boardPanels by lazy { org.explorink.gpsbridge.wallet.WalletImporter.boardPanels(this) }
+
+    private fun notePanelInfo(line: String) {
+        val field = line.trim().removePrefix(PANEL_INFO_PREFIX).trim()
+        val panel = org.explorink.gpsbridge.wallet.Panels.fromField(field)
+        if (panel == null) {
+            addEvent("device panel line not understood: $field")
+            return
+        }
+        livePanel = panel
+        boardPanels.fromInfo(ble.connectedAddress, field)
+        addEvent("device panel ${panel.name} ${panel.sizeLabel}")
+    }
+
+    /**
+     * A wallet refusal named the board's panel (`ERR wrong panel <field>`), inside
+     * the wallet connection -- the one answer that arrives there. Written into the
+     * same per-board record. Called by the wallet sync screen.
+     */
+    fun noteWalletRefusal(reason: String) {
+        if (boardPanels.fromRefusal(ble.connectedAddress, reason)) {
+            addEvent("device refused a wallet asset for its panel: $reason")
+        }
+    }
+
+    private var panelProbe: DeviceInfo.Reader? = null
+
+    private val panelProbeStart = Runnable { askPanel() }
+    private val panelProbeTimeout = Runnable {
+        if (panelProbe != null) {
+            // A wallet screen answers nothing to `info`, and an older firmware
+            // answers without the line. Both are "has not said" -- state 3, never
+            // an error the rider sees.
+            addEvent("device did not say its panel")
+            endPanelProbe()
+            onChannelFree()
+        }
+    }
+
+    /**
+     * One `info`, once per link, to learn the panel before the rider imports.
+     *
+     * **Only on a quiet channel.** Every conversation here ends on a plain `OK`,
+     * so this one must not overlap another: it is skipped when any sender is busy,
+     * and while it runs the device's own asks are deferred exactly as for the
+     * outbox ([onCommandLine]). Skipped, not retried: the outbox's own `info`
+     * carries the same line and is captured whoever asked.
+     */
+    private fun askPanel() {
+        if (!ble.isConnected || livePanel != null || panelProbe != null) return
+        if (walletSyncBlocker() != null || walletSync?.active == true || walletBle?.isBusy == true) return
+        if (routeInFlight != null || anyAskDeferred()) return
+        val r = DeviceInfo.Reader()
+        panelProbe = r
+        val queued = ble.writeCommand(DeviceInfo.COMMAND) { ok, _ ->
+            if (!ok) main.post {
+                if (panelProbe === r) {
+                    endPanelProbe()
+                    onChannelFree()
+                }
+            }
+        }
+        if (!queued) {
+            endPanelProbe()
+            return
+        }
+        main.postDelayed(panelProbeTimeout, PANEL_PROBE_TIMEOUT_MS)
+    }
+
+    private fun endPanelProbe() {
+        panelProbe = null
+        main.removeCallbacks(panelProbeTimeout)
+        main.removeCallbacks(panelProbeStart)
     }
 
     // --- wallet sync over the same BLE link ---------------------------------

@@ -29,6 +29,37 @@ class DeviceInfoTest {
         assertEquals(4, info.tileFormat)
     }
 
+    // T-185. The panel line: the numbers are the answer, the name is a label, and
+    // an absence is "has not said", never x4.
+    @Test
+    fun `a panel line is read into a profile`() {
+        val info = read("INFO screen=map", "INFO panel=t5s3,960,540,120,64800", "OK")
+        assertEquals(org.explorink.gpsbridge.wallet.Panels.T5S3, info.panel)
+    }
+
+    @Test
+    fun `no panel line is not a panel`() {
+        assertNull(read("INFO screen=map", "INFO tile_fmt=4", "OK").panel)
+    }
+
+    @Test
+    fun `an unknown panel name still builds from its numbers`() {
+        val p = read("INFO panel=other,1024,600,128,76800", "OK").panel!!
+        assertEquals("other", p.name)
+        assertEquals(1024, p.width)
+        assertEquals(600, p.height)
+        assertEquals(76_800, p.assetBytes)
+    }
+
+    @Test
+    fun `a panel line whose numbers do not add up is not a panel`() {
+        // rowBytes 100 is not (960+7)/8; building for it would make assets the
+        // board refuses, so it reads as "has not said".
+        assertNull(read("INFO panel=t5s3,960,540,100,64800", "OK").panel)
+        assertNull(read("INFO panel=t5s3,960,540", "OK").panel)
+        assertNull(read("INFO panel=", "OK").panel)
+    }
+
     @Test
     fun `the map screen is named and read`() {
         assertEquals(DeviceInfo.Screen.MAP, read("INFO screen=map", "OK").screen)

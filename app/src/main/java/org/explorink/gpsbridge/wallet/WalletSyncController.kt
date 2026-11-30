@@ -30,6 +30,9 @@ class WalletSyncController(
 
         /** The card holds the other kind of manifest. A question, not a failure. */
         fun onManifestConflict(conflict: ManifestConflict) {}
+
+        /** The board refused an asset for its panel; the run has stopped (T-185). */
+        fun onWrongPanel(reason: String) {}
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -111,6 +114,11 @@ class WalletSyncController(
                 listener.onLine("failed ${a.cls.label} ${a.key}: $reason")
                 listener.onChanged()
                 publish()
+            }
+
+            override fun onWrongPanel(reason: String) {
+                listener.onLine("wrong panel: $reason")
+                listener.onWrongPanel(reason)
             }
 
             override fun onSyncFinished(confirmed: Int, failed: Int, remaining: Int, reason: String) {

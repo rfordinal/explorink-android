@@ -119,6 +119,37 @@
             android:layout_height="wrap_content"
             android:orientation="vertical">
 
+            <!-- T-185: the board has another screen than these documents. The
+                 attend recipe (2dp ink border, rule hatch), the same drawable the
+                 Home device plate uses for its attend state. Gone otherwise. -->
+            <LinearLayout
+                android:id="@+id/walletPanelNotice"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="12dp"
+                android:background="@drawable/bg_device_plate_halt"
+                android:orientation="vertical"
+                android:padding="12dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/wallet_panel_mismatch_title"
+                    android:textColor="@color/ui_ink"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvWalletPanelNotice"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:lineSpacingExtra="4sp"
+                    android:textColor="@color/ui_graphite"
+                    android:textSize="15sp" />
+            </LinearLayout>
+
             <TextView
                 android:id="@+id/tvWalletHead"
                 style="@style/Body"

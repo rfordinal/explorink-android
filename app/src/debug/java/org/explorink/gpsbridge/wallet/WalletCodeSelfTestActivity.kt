@@ -107,8 +107,12 @@ class WalletCodeSelfTestActivity : Activity() {
                 else WalletPipeline.Tone.DOCUMENT
             val title = intent.getStringExtra("title")
                 ?: "Selftest ${file.nameWithoutExtension}"
+            // `--es panel t5s3` stands in for the board's own answer (T-185), so a
+            // tree for another panel can be built and diffed against walletgen.py
+            // with no board connected. Debug only: the product reads the board.
+            val panel = intent.getStringExtra("panel")?.let { Panels.known(it) }
             val outcome = WalletImporter.importImages(this, store, listOf(Uri.fromFile(file)),
-                title, grey, tone)
+                title, grey, tone, panel)
             val line = when (outcome) {
                 is WalletImporter.Outcome.Ok ->
                     "import ${file.name}: item ${outcome.item.id}, " +
@@ -120,6 +124,9 @@ class WalletCodeSelfTestActivity : Activity() {
                                 (if (it.verified) "verified" else "UNVERIFIED")
                         }
                 is WalletImporter.Outcome.Failed -> "import ${file.name} FAILED: ${outcome.message}"
+                is WalletImporter.Outcome.PanelMismatch ->
+                    "import ${file.name} REFUSED: wallet ${outcome.mismatch.wallet}, " +
+                        "board ${outcome.mismatch.board}"
             }
             Log.i(TAG, line)
             log.append(line).append('\n')

@@ -371,8 +371,16 @@ data class Wallet(
      * rewritten as ours.
      */
     val crypto: Map<String, Any?>? = null,
+    /**
+     * The panel's geometry when the name alone cannot give it: a panel this app
+     * does not know by name, built from the numbers the device sent (T-185). Read
+     * back from the manifest's own `panel` object, which always carries the
+     * numbers. Null means "the name is a known one", which is every wallet built
+     * before T-185.
+     */
+    val panelSpec: PanelProfile? = null,
 ) {
-    val panel: PanelProfile get() = Panels.byName(panelName)
+    val panel: PanelProfile get() = panelSpec ?: Panels.byName(panelName)
 
     /**
      * Which manifest file this wallet is written as. **Not a cosmetic difference**:
@@ -440,12 +448,20 @@ data class Wallet(
                 throw IllegalArgumentException(
                     "manifest formatVersion $fv, expected ${WalletFormat.MANIFEST_FORMAT_VERSION}")
             }
+            val po = Json.asMap(o["panel"])
+            val name = Json.asString(po["name"])
+            // A name this app knows keeps resolving by name, exactly as before. Any
+            // other name is rebuilt from the manifest's own numbers -- the manifest
+            // is the only record of what its assets were dithered for.
+            val spec = if (Panels.known(name) != null) null
+                else Panels.resolve(name, Json.asInt(po["width"]), Json.asInt(po["height"]))
             return Wallet(
                 formatVersion = fv,
                 walletVersion = Json.asInt(o["walletVersion"]),
-                panelName = Json.asString(Json.asMap(o["panel"])["name"]),
+                panelName = name,
                 items = Json.asList(o["items"]).map { WalletItem.fromJson(Json.asMap(it)) },
                 crypto = o["crypto"]?.let { Json.asMap(it) },
+                panelSpec = spec,
             )
         }
     }

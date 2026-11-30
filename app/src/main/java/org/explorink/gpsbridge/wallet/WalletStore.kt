@@ -161,8 +161,13 @@ class WalletStore(
         grey: Boolean = false,
         tiles: Boolean = false,
         tone: WalletPipeline.Tone = WalletPipeline.Tone.DOCUMENT,
+        /**
+         * The panel to dither for. Decided at import ([WalletPanelChoice]) because
+         * the assets cannot be re-rendered later: no source pages are kept.
+         */
+        panel: PanelProfile = Panels.byName(panelName),
     ): WalletPipeline =
-        WalletPipeline(Panels.byName(panelName), pageImage = true, tiles = tiles,
+        WalletPipeline(panel, pageImage = true, tiles = tiles,
             grey = grey, tone = tone, cipher = cipher())
 
     // --- writing -----------------------------------------------------------
@@ -176,12 +181,25 @@ class WalletStore(
      * (`--append` is a one-shot command); an app that refused would leave the rider
      * with no way to redo a failed import. The replaced item keeps its position.
      */
-    fun addItem(item: WalletItem, sourceNames: List<String> = emptyList()): Wallet {
+    fun addItem(
+        item: WalletItem,
+        sourceNames: List<String> = emptyList(),
+        /**
+         * The panel [item] was rendered for. Null keeps whatever the wallet has
+         * (every caller before T-185). An empty wallet takes it; a wallet that
+         * already holds documents must already be this panel, or nothing is
+         * written -- see [resequence].
+         */
+        panel: PanelProfile? = null,
+    ): Wallet {
         val current = load()
         val items = ArrayList(current.items)
         val at = items.indexOfFirst { it.id == item.id }
+        // A replaced document is the only one there, so the wallet is free to change
+        // panel under it: nothing else was dithered for the old one.
+        val base = if (at >= 0 && items.size == 1) current.copy(items = emptyList()) else current
         if (at >= 0) items[at] = item.copy(sortOrder = at) else items.add(item)
-        val next = resequence(current, items)
+        val next = resequence(base, items, panel)
         val state = loadState()
         val sources = LinkedHashMap(state.sourceNames)
         if (sourceNames.isNotEmpty()) sources[item.id] = sourceNames
@@ -210,7 +228,7 @@ class WalletStore(
         // that grows every time a document is replaced.
         val gone = current.item(itemId)?.let { item ->
             Wallet(current.formatVersion, current.walletVersion, current.panelName,
-                listOf(item)).assetIds().toSet()
+                listOf(item), panelSpec = current.panelSpec).assetIds().toSet()
         } ?: emptySet()
         writeState(WalletLocalState(
             confirmed = state.confirmed.filterKeys { it !in gone },
@@ -355,13 +373,29 @@ class WalletStore(
      * `sortOrder` is the item's index at write time, and `walletVersion` increments
      * on **every** write to the tree, monotone (brief section 54).
      */
-    private fun resequence(current: Wallet, items: List<WalletItem>): Wallet = Wallet(
-        formatVersion = WalletFormat.MANIFEST_FORMAT_VERSION,
-        walletVersion = current.walletVersion + 1,
-        panelName = current.panelName.ifEmpty { panelName },
-        items = items.mapIndexed { i, it -> it.copy(sortOrder = i) },
-        crypto = if (encrypted) WalletCrypto.descriptor() else null,
-    )
+    private fun resequence(current: Wallet, items: List<WalletItem>, panel: PanelProfile? = null): Wallet {
+        // **One panel per wallet** (`docs/wallet-format.md`, section 1). An empty
+        // wallet takes the panel it is handed; a wallet with documents keeps its own,
+        // and a document dithered for another one is refused here rather than written
+        // beside them -- the manifest would then name one panel and hold assets for
+        // two, and the device would refuse half the wallet with no way to tell which.
+        // The screens check first (WalletPanelChoice); this is the floor under them.
+        val takeNew = panel != null && current.items.isEmpty()
+        if (panel != null && !takeNew && !current.panel.sameGeometry(panel)) {
+            throw IllegalStateException("this wallet is built for a ${current.panel.sizeLabel} " +
+                "screen, not ${panel.sizeLabel}")
+        }
+        val name = if (takeNew) panel!!.name else current.panelName.ifEmpty { panelName }
+        val spec = if (takeNew) panel!!.takeIf { Panels.known(it.name) !== it } else current.panelSpec
+        return Wallet(
+            formatVersion = WalletFormat.MANIFEST_FORMAT_VERSION,
+            walletVersion = current.walletVersion + 1,
+            panelName = name,
+            items = items.mapIndexed { i, it -> it.copy(sortOrder = i) },
+            crypto = if (encrypted) WalletCrypto.descriptor() else null,
+            panelSpec = spec,
+        )
+    }
 
     /**
      * Write the manifest. Atomic either way.
