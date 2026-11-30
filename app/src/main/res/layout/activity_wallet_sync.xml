@@ -53,7 +53,7 @@
             android:layout_height="wrap_content"
             android:fontFamily="@font/ibm_plex_mono_regular"
             android:paddingBottom="8dp"
-            android:textColor="@color/ui_graphite"
+            android:textColor="@color/ui_ash"
             android:textSize="12sp"
             android:text="@string/sync_reading" />
 
@@ -63,7 +63,7 @@
             android:layout_height="wrap_content"
             android:paddingBottom="4dp"
             android:textColor="@color/ui_ink"
-            android:textSize="17sp"
+            android:textSize="15sp"
             android:textStyle="bold" />
 
         <!-- Whole wallet, bytes, in-flight bytes included (WalletSyncQueue.Totals.fraction).
@@ -182,6 +182,10 @@
 
         <View style="@style/HairlineDivider" />
 
+        <TextView
+            style="@style/SectionLabel"
+            android:text="@string/sync_log_label" />
+
         <ScrollView
             android:id="@+id/syncLogScroll"
             android:layout_width="match_parent"
@@ -193,7 +197,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:fontFamily="@font/ibm_plex_mono_regular"
-                android:textColor="@color/ui_graphite"
+                android:textColor="@color/ui_ash"
                 android:textSize="11sp" />
         </ScrollView>
     </LinearLayout>

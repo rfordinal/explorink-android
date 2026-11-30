@@ -458,55 +458,68 @@ class WalletActivity : Activity() {
     }
 
     private fun row(item: WalletItem, q: WalletSyncQueue?): Row {
+        // Pins "list row" shape: whole row opens the item, 12dp above and below, a
+        // hairline between rows (the list container draws it), 15sp bold name over
+        // 11sp monospace numbers. The four actions sit on one line under the text.
         val outer = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(8), 0, dp(8))
+            orientation = LinearLayout.VERTICAL
+            val tv = android.util.TypedValue()
+            theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true)
+            setBackgroundResource(tv.resourceId)
+            setPadding(0, dp(12), 0, dp(12))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
-        val texts = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        texts.addView(TextView(this).apply {
+        outer.addView(TextView(this).apply {
             text = item.title
-            textSize = 17f
+            textSize = 15f
             setTextColor(getColor(R.color.ui_ink))
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         })
-        texts.addView(TextView(this).apply {
+        outer.addView(TextView(this).apply {
             text = getString(
                 if (item.grey) R.string.wallet_row_details_grey else R.string.wallet_row_details,
                 item.pageCount, item.codeCount, item.assetCount, bytes(item.rawBytes))
-            monoLine(12f)
+            monoLine(11f)
+            setTextColor(getColor(R.color.ui_ash))
         })
-        val state = TextView(this).apply { monoLine(12f) }
-        texts.addView(state)
+        val state = TextView(this).apply {
+            monoLine(11f)
+            setTextColor(getColor(R.color.ui_ash))
+        }
+        outer.addView(state)
         val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 1000
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(2) }
+            ).apply { topMargin = dp(4) }
         }
-        texts.addView(bar)
-        val pct = TextView(this).apply { monoLine(11f) }
-        texts.addView(pct)
-        texts.setOnClickListener { openItem(item.id) }
-        outer.addView(texts)
+        outer.addView(bar)
+        val pct = TextView(this).apply {
+            monoLine(11f)
+            setTextColor(getColor(R.color.ui_ash))
+        }
+        outer.addView(pct)
+        outer.setOnClickListener { openItem(item.id) }
 
         // Queue toggle. Intent, not progress: it says the rider wants this document
         // on the card, and nothing about whether any of it is there.
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
         val queueButton = smallButton(R.string.wallet_row_queue, R.style.AppButton) {
             val nowQueued = item.id in (WalletSyncSession.queue ?: queue)?.queuedItems.orEmpty()
             store.setQueued(item.id, !nowQueued)
             refreshStates()
         }
-        outer.addView(queueButton)
-        outer.addView(smallButton(R.string.wallet_row_up, R.style.AppButton_Quiet) { move(item.id, -1) })
-        outer.addView(smallButton(R.string.wallet_row_down, R.style.AppButton_Quiet) { move(item.id, 1) })
-        outer.addView(smallButton(R.string.wallet_row_delete, R.style.AppButton_Destructive) { confirmDelete(item) })
+        actions.addView(queueButton)
+        actions.addView(smallButton(R.string.wallet_row_up, R.style.AppButton_Quiet) { move(item.id, -1) })
+        actions.addView(smallButton(R.string.wallet_row_down, R.style.AppButton_Quiet) { move(item.id, 1) })
+        actions.addView(smallButton(R.string.wallet_row_delete, R.style.AppButton_Destructive) { confirmDelete(item) })
+        outer.addView(actions)
 
         val r = Row(outer, state, bar, pct, queueButton)
         update(r, item, q)
@@ -526,12 +539,12 @@ class WalletActivity : Activity() {
     private fun smallButton(label: Int, style: Int, onClick: () -> Unit): Button {
         return Button(this, null, 0, style).apply {
             setText(label)
-            minWidth = dp(44)
-            minimumWidth = dp(44)
+            minHeight = dp(40)
+            minimumHeight = dp(40)
             setPadding(0, 0, 0, 0)
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(4) }
             setOnClickListener { onClick() }
         }
     }
