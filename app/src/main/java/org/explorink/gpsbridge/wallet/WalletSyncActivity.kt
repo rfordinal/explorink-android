@@ -260,7 +260,7 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
         )
         val m = WalletPanelChoice.mismatch(wallet, board) ?: return false
         append("panel mismatch: wallet ${m.wallet} board ${m.board}")
-        note(getString(R.string.wallet_panel_mismatch_sync, m.wallet.sizeLabel, m.board.sizeLabel))
+        panelNotice(getString(R.string.wallet_panel_mismatch_sync, m.wallet.sizeLabel, m.board.sizeLabel))
         return true
     }
 
@@ -447,6 +447,21 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
     /** The rider was shown the conflict and pressing sync again means "do it". */
     private var conflictAccepted = false
 
+    /**
+     * A panel mismatch, as a dialog and not a toast (T-185). A toast shows two lines
+     * and the sentence that matters -- both sizes and the only remedy -- is longer;
+     * on the S10, 2026-11-30, it was cut after "a 800 x 480 scree...".
+     */
+    private fun panelNotice(text: String) {
+        append(text)
+        if (isFinishing || isDestroyed) return
+        android.app.AlertDialog.Builder(this)
+            .setTitle(R.string.wallet_panel_mismatch_title)
+            .setMessage(text)
+            .setPositiveButton(R.string.ok, null)
+            .show()
+    }
+
     private fun note(text: String) {
         append(text)
         Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
@@ -474,7 +489,7 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
         bridge?.noteWalletRefusal(reason)
         val board = Panels.fromRefusal(reason)
         val wallet = loadedWallet ?: store.load()
-        note(if (board != null) getString(R.string.wallet_panel_refused, board.sizeLabel, wallet.panel.sizeLabel)
+        panelNotice(if (board != null) getString(R.string.wallet_panel_refused, board.sizeLabel, wallet.panel.sizeLabel)
             else getString(R.string.wallet_panel_refused_bare))
     }
 
