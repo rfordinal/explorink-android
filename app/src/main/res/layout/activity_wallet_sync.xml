@@ -70,25 +70,63 @@
             android:paddingTop="4dp"
             android:text="@string/sync_idle" />
 
-        <!-- Whole wallet, bytes, in-flight bytes included (WalletSyncQueue.Totals.fraction).
-             max is 1000 rather than 100 so a 4 MB wallet moves between two redraws. -->
-        <ProgressBar
-            android:id="@+id/barSyncTotal"
-            style="?android:attr/progressBarStyleHorizontal"
-            android:layout_width="match_parent"
-            android:layout_height="8dp"
-            android:layout_marginTop="12dp"
-            android:max="1000" />
-
-        <!-- Counts what remains, never what is done (Outline "Prenosy"). -->
-        <TextView
-            android:id="@+id/tvSyncRemains"
+        <!-- Determinate progress per Outline "Dizajn system", "Progres": label
+             left, mono bytes right, 8dp bar, one plain line under it. Bar and
+             caption count the same thing, bytes, over the same scope: what is
+             on the device plus what is queued for it (full resolution nobody
+             asked for is in neither). Shown only while a send runs, like the
+             document screen's block: with nothing running, a part-full bar
+             under "Not sending right now" read as a stalled transfer, and the
+             headline above already states the backlog. The part count moved to
+             Technical details. -->
+        <LinearLayout
+            android:id="@+id/syncProgress"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:fontFamily="@font/ibm_plex_mono_regular"
-            android:paddingTop="4dp"
-            android:textColor="@color/ui_ash"
-            android:textSize="11sp" />
+            android:layout_marginTop="12dp"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/item_progress_label"
+                    android:textColor="@color/ui_graphite"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/tvSyncRemains"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="@font/ibm_plex_mono_regular"
+                    android:textColor="@color/ui_ink"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <!-- max is 1000 rather than 100 so a 4 MB wallet moves between two redraws. -->
+            <ProgressBar
+                android:id="@+id/barSyncTotal"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="8dp"
+                android:layout_marginTop="4dp"
+                android:max="1000" />
+
+            <TextView
+                android:id="@+id/tvSyncEta"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="4dp"
+                android:textColor="@color/ui_graphite"
+                android:textSize="13sp"
+                android:visibility="gone" />
+        </LinearLayout>
 
         <View style="@style/HairlineDivider" />
 

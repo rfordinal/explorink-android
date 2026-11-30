@@ -69,6 +69,8 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
     private lateinit var barTotal: ProgressBar
+    private lateinit var progressBox: View
+    private lateinit var tvEta: TextView
     private lateinit var barAsset: ProgressBar
     private lateinit var tvLog: TextView
     private lateinit var etHost: EditText
@@ -101,6 +103,8 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
         tvRemains = findViewById(R.id.tvSyncRemains)
         tvProgress = findViewById(R.id.tvSyncProgress)
         barTotal = findViewById(R.id.barSyncTotal)
+        progressBox = findViewById(R.id.syncProgress)
+        tvEta = findViewById(R.id.tvSyncEta)
         barAsset = findViewById(R.id.barSyncAsset)
         tvLog = findViewById(R.id.tvSyncLog)
         etHost = findViewById(R.id.etSyncHost)
@@ -523,14 +527,21 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
             } ?: "") +
             // The confirmed count and the per-class split are a maintainer's numbers,
             // so they sit here under Technical details, not in the remains line.
-            "\n" + getString(R.string.sync_remains_confirmed, totals.confirmedAssets).removePrefix(", ") +
+            "\n" + getString(R.string.sync_remains, totals.pendingAssets, totals.totalAssets) +
+            getString(R.string.sync_remains_confirmed, totals.confirmedAssets) +
+            (if (totals.failedAssets > 0) getString(R.string.sync_remains_failed, totals.failedAssets) else "") +
             (q.pendingByClass().entries.takeIf { it.isNotEmpty() }?.joinToString(", ") {
                 "${it.key.label} ${bytes(it.value)}"
             }?.let { "\n" + getString(R.string.sync_remains_class, it) } ?: "")
 
-        tvPending.text = if (totals.pendingBytes == 0L && totals.failedAssets == 0)
-            getString(R.string.sync_everything_sent)
-        else getString(R.string.sync_pending, bytes(totals.pendingBytes))
+        // A failed part is said on the surface, not only in the drawer: it is the
+        // one state here the rider has to act on (send again).
+        tvPending.text = when {
+            totals.failedAssets > 0 ->
+                getString(R.string.sync_pending_failed, bytes(totals.pendingBytes), totals.failedAssets)
+            totals.pendingBytes == 0L -> getString(R.string.sync_everything_sent)
+            else -> getString(R.string.sync_pending, bytes(totals.pendingBytes))
+        }
         // Measured first, constant second. The constant said "roughly a minute or two"
         // for a job the arithmetic put at forty (`WalletSyncSession.etaText`), so the
         // constant is now only the answer before this run has measured anything, and it
@@ -539,16 +550,19 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
         val eta = measured
             ?: t?.estimateText(totals.pendingBytes)?.let { getString(R.string.sync_eta_estimate, it) }
             ?: ""
-        tvRemains.text = buildString {
-            append(getString(R.string.sync_remains, totals.pendingAssets, totals.totalAssets))
-            if (totals.failedAssets > 0) {
-                append(getString(R.string.sync_remains_failed, totals.failedAssets))
-            }
-            if (eta.isNotEmpty()) append("\n" + getString(R.string.sync_remains_eta, t?.label, eta))
-        }
-
+        // One unit for the bar and its caption: bytes, over what is on the device plus
+        // what is queued for it. totals.fraction is not used here: its denominator
+        // also counts full resolution nobody asked for, so it sat at 28 percent
+        // with one part left (S10, 2026-11-30).
+        val running = controller.engine.running
+        progressBox.visibility = if (running) View.VISIBLE else View.GONE
+        val scope = totals.confirmedBytes + totals.pendingBytes
+        val done = (totals.confirmedBytes + totals.inFlightBytes).coerceAtMost(scope)
+        tvRemains.text = getString(R.string.item_progress, bytes(done), bytes(scope))
         barTotal.max = 1000
-        barTotal.progress = (totals.fraction * 1000).toInt()
+        barTotal.progress = if (scope <= 0L) 0 else ((done * 1000) / scope).toInt()
+        tvEta.visibility = if (running && eta.isNotEmpty()) View.VISIBLE else View.GONE
+        tvEta.text = getString(R.string.sync_remains_eta, t?.label, eta)
         val inFlight = q.inFlight
         val inFlightAsset = inFlight?.let { key -> q.plan.firstOrNull { it.key == key } }
         // The asset bar is indeterminate for nothing in flight rather than empty: an

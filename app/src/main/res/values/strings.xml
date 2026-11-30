@@ -70,6 +70,7 @@
     <string name="item_status_error_usable">Readable on the device, but part of it did not arrive. Send it again to retry.</string>
     <string name="item_status_full_held">Full resolution stays on this phone until you ask for it.</string>
     <string name="item_status_index_pending">The wallet\'s list on the device still has to be updated.</string>
+    <string name="sync_pending_failed">%1$s to send, %2$s part(s) did not arrive</string>
     <string name="sync_everything_sent">Everything queued is on the device</string>
     <string name="sync_send_label">Send</string>
     <string name="wallet_delete_title">Delete %1$s?</string>
