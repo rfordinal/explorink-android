@@ -60,6 +60,19 @@ class DeviceInfoTest {
         assertNull(read("INFO panel=", "OK").panel)
     }
 
+    // T-185 review. The panel probe owns the channel while open, so the first
+    // terminator is its own -- and only a terminator ends it.
+    @Test
+    fun `only OK or ERR ends a sole info`() {
+        val r = DeviceInfo.Reader()
+        assertFalse(DeviceInfo.endsSoleInfo(r, "INFO screen=map"))
+        assertFalse(DeviceInfo.endsSoleInfo(r, "NEED_TILES fmt=4 13/4489/2836"))
+        assertFalse(DeviceInfo.endsSoleInfo(r, "INFO panel=t5s3,960,540,120,64800"))
+        assertTrue(DeviceInfo.endsSoleInfo(r, "OK"))
+        assertTrue(DeviceInfo.endsSoleInfo(DeviceInfo.Reader(), "ERR busy"))
+        assertTrue(DeviceInfo.endsSoleInfo(DeviceInfo.Reader(), "  ERR unknown_command"))
+    }
+
     @Test
     fun `the map screen is named and read`() {
         assertEquals(DeviceInfo.Screen.MAP, read("INFO screen=map", "OK").screen)

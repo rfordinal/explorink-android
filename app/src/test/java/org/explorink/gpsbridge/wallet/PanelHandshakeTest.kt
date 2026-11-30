@@ -229,6 +229,26 @@ class PanelHandshakeTest {
     }
 
     @Test
+    fun a_known_name_with_other_numbers_round_trips_by_its_numbers() {
+        // T-185 review: "the numbers win" must survive a write and a read. A
+        // manifest saying x4 at 960x540 is a 960x540 wallet, not an X4 one.
+        val odd = Panels.resolve("x4", 960, 540)
+        val w = Wallet(WalletFormat.MANIFEST_FORMAT_VERSION, 1, "x4", emptyList(), panelSpec = odd)
+        val back = Wallet.fromManifestJson(w.toManifestJson())
+        assertEquals(960, back.panel.width)
+        assertEquals(540, back.panel.height)
+        assertNotNull(back.panelSpec)
+        assertEquals(w.toManifestJson(), back.toManifestJson())
+        // A known name with its own numbers still needs no spec: every pre-T-185
+        // manifest reads back byte-identical.
+        val plain = Wallet(WalletFormat.MANIFEST_FORMAT_VERSION, 1, "x4", emptyList())
+        val plainBack = Wallet.fromManifestJson(plain.toManifestJson())
+        assertNull(plainBack.panelSpec)
+        assertSame(Panels.X4, plainBack.panel)
+        assertEquals(plain.toManifestJson(), plainBack.toManifestJson())
+    }
+
+    @Test
     fun a_panel_unknown_by_name_round_trips_through_the_manifest() {
         val odd = Panels.fromField("other,1024,600,128,76800")!!
         val w = wallet(odd, 1)

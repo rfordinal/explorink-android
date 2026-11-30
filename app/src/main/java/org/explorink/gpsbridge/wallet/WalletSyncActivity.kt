@@ -486,7 +486,10 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
      * import builds for it and the wallet screen can say what is wrong.
      */
     override fun onWrongPanel(reason: String) {
-        bridge?.noteWalletRefusal(reason)
+        // Only a BLE refusal is the BLE-connected board's own answer. A Wi-Fi
+        // sync can be talking to another board than the one on the radio, and
+        // recording its panel under that address would be a guess (T-185 review).
+        if (controller.engine.transport?.name == "ble") bridge?.noteWalletRefusal(reason)
         val board = Panels.fromRefusal(reason)
         val wallet = loadedWallet ?: store.load()
         panelNotice(if (board != null) getString(R.string.wallet_panel_refused, board.sizeLabel, wallet.panel.sizeLabel)

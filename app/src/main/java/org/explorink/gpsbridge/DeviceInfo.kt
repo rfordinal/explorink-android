@@ -100,6 +100,19 @@ data class DeviceInfo(
          */
         fun pushCommand(count: Int): String = "push $count"
 
+        /**
+         * Whether [line] ends an `info` asked on a channel nothing else is using:
+         * fed to [r], it completed the reply (`OK`), or it is an `ERR`, which is
+         * a terminator on its own and which [Reader.feed] reports as not-mine.
+         * A device ask (`NEED_TILES ...`) or an `INFO` line does not end it.
+         * BridgeService's panel probe (T-185) holds every other conversation off
+         * while it is open, so the first terminator is the probe's.
+         */
+        fun endsSoleInfo(r: Reader, line: String): Boolean {
+            val mine = r.feed(line)
+            return (mine && r.complete) || line.trim().startsWith("ERR")
+        }
+
         /** The device's own bound on `push <n>` (`MapCommandParser.h`). */
         const val MAX_PUSH_COUNT = 4096
     }

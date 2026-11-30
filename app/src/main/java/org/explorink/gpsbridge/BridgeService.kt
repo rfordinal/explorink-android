@@ -950,8 +950,11 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
         if (line.trim().startsWith(PANEL_INFO_PREFIX)) notePanelInfo(line)
         // The panel probe is a conversation like the others: its reply ends on
         // the same plain `OK`.
+        // Every other conversation is held off while the probe is open, so the
+        // first `OK` -- or an `ERR`, which is a terminator on its own -- is the
+        // probe's.
         panelProbe?.let { r ->
-            if (r.feed(line) && r.complete) {
+            if (DeviceInfo.endsSoleInfo(r, line)) {
                 endPanelProbe()
                 // Posted, not called: this very `OK` still runs down to the readers
                 // below, and an outbox started from here would read it as the end
@@ -1191,15 +1194,17 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
     private var panelProbe: DeviceInfo.Reader? = null
 
     private val panelProbeStart = Runnable { askPanel() }
+    /**
+     * Only a log line. **The probe is not ended here.** Freeing the channel on a
+     * timeout let a late `OK` -- a map whose loop stalled past it -- close the
+     * next conversation, the 2026-08-11 collision again (T-185 review). The map
+     * and the sync screen answer `info` on every firmware, so an `info` with no
+     * answer is a screen with no console -- the wallet screen -- and nothing else
+     * uses the command channel there. The probe waits for its own `OK` or `ERR`,
+     * or for the link to drop. State 3, never an error the rider sees.
+     */
     private val panelProbeTimeout = Runnable {
-        if (panelProbe != null) {
-            // A wallet screen answers nothing to `info`, and an older firmware
-            // answers without the line. Both are "has not said" -- state 3, never
-            // an error the rider sees.
-            addEvent("device did not say its panel")
-            endPanelProbe()
-            onChannelFree()
-        }
+        if (panelProbe != null) addEvent("device did not say its panel")
     }
 
     /**
@@ -1208,8 +1213,11 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
      * **Only on a quiet channel.** Every conversation here ends on a plain `OK`,
      * so this one must not overlap another: it is skipped when any sender is busy,
      * and while it runs the device's own asks are deferred exactly as for the
-     * outbox ([onCommandLine]). Skipped, not retried: the outbox's own `info`
-     * carries the same line and is captured whoever asked.
+     * outbox ([onCommandLine]), and a pin command or an outbox round is refused
+     * ([pinBlocker], [outboxGate]). It stays open until its own `OK` or `ERR`, or
+     * until the link drops -- never until a timer ([panelProbeTimeout] says why).
+     * Skipped, not retried: the outbox's own `info` carries the same line and is
+     * captured whoever asked.
      */
     private fun askPanel() {
         if (!ble.isConnected || livePanel != null || panelProbe != null) return
@@ -1718,6 +1726,9 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
     private fun pinBlocker(): String? = when {
         bleState != BleLink.State.CONNECTED -> "not connected to the device"
         tileChannelBusy() -> "map squares are transferring -- try again in a moment"
+        // The panel probe's `info` ends on the same plain `OK` a pin command
+        // waits for (T-185 review, 2026-11-30).
+        panelProbe != null -> "the device is being asked its panel -- try again in a moment"
         else -> null
     }
 
@@ -2022,6 +2033,9 @@ class BridgeService : Service(), BleLink.Listener, LocationListener, TileFetcher
             // phase blocks the outbox's own conversations same as freshness/pins.
             pointSync.phase != PointSync.Phase.IDLE -> "a point sync is running"
             pins.busy -> "a pin command is running"
+            // Same `OK`, same collision: the outbox's own `info` started under the
+            // probe would be closed by the probe's terminator (T-185 review).
+            panelProbe != null -> "the device is being asked its panel"
             anyAskDeferred() -> "the device has an ask waiting"
             else -> null
         }

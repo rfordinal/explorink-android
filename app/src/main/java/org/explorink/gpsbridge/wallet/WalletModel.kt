@@ -450,11 +450,15 @@ data class Wallet(
             }
             val po = Json.asMap(o["panel"])
             val name = Json.asString(po["name"])
-            // A name this app knows keeps resolving by name, exactly as before. Any
-            // other name is rebuilt from the manifest's own numbers -- the manifest
-            // is the only record of what its assets were dithered for.
-            val spec = if (Panels.known(name) != null) null
-                else Panels.resolve(name, Json.asInt(po["width"]), Json.asInt(po["height"]))
+            // The manifest's own numbers win, as they do for a board's answer: it is
+            // the only record of what its assets were dithered for. A known name
+            // with its own numbers resolves to the known profile and needs no spec,
+            // which keeps every pre-T-185 manifest byte-identical; a known name with
+            // other numbers must not read back as the known panel (T-185 review).
+            val w = Json.asIntOrNull(po["width"])
+            val h = Json.asIntOrNull(po["height"])
+            val resolved = if (w != null && h != null) Panels.resolve(name, w, h) else null
+            val spec = if (resolved == null || resolved === Panels.known(name)) null else resolved
             return Wallet(
                 formatVersion = fv,
                 walletVersion = Json.asInt(o["walletVersion"]),
