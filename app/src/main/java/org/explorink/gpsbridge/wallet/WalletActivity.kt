@@ -8,10 +8,10 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
-import android.view.Gravity
+import android.view.LayoutInflater
 import android.view.View
-import android.view.ViewGroup
 import android.widget.Button
+import android.widget.ImageButton
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -47,11 +47,12 @@ class WalletActivity : Activity() {
     }
 
     private lateinit var tvHead: TextView
-    private lateinit var tvEmpty: TextView
+    private lateinit var emptyBlock: View
+    private lateinit var content: View
     private lateinit var tvBusy: TextView
     private lateinit var btnImport: Button
+    private lateinit var btnImportEmpty: Button
     private lateinit var list: LinearLayout
-    private lateinit var barHead: ProgressBar
 
     /**
      * Redraw while a sync is running. 1 Hz, the same cadence the pins screen uses, and
@@ -96,12 +97,15 @@ class WalletActivity : Activity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_wallet)
         tvHead = findViewById(R.id.tvWalletHead)
-        tvEmpty = findViewById(R.id.tvWalletEmpty)
+        emptyBlock = findViewById(R.id.walletEmpty)
+        content = findViewById(R.id.walletContent)
         tvBusy = findViewById(R.id.tvWalletBusy)
         btnImport = findViewById(R.id.btnWalletImport)
+        btnImportEmpty = findViewById(R.id.btnWalletImportEmpty)
         list = findViewById(R.id.walletList)
-        barHead = findViewById(R.id.barWalletHead)
+        findViewById<ImageButton>(R.id.btnWalletBack).setOnClickListener { finish() }
         btnImport.setOnClickListener { pickImages() }
+        btnImportEmpty.setOnClickListener { pickImages() }
         findViewById<Button>(R.id.btnWalletSync).setOnClickListener {
             startActivity(Intent(this, WalletSyncActivity::class.java))
         }
@@ -167,7 +171,7 @@ class WalletActivity : Activity() {
         try {
             startActivityForResult(intent, REQ_PICK)
         } catch (t: Throwable) {
-            Toast.makeText(this, "no picker on this device", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, getString(R.string.wallet_no_picker), Toast.LENGTH_LONG).show()
         }
     }
 
@@ -239,7 +243,7 @@ class WalletActivity : Activity() {
 
     private fun askTitleThenImport(uris: List<Uri>) {
         if (busy) {
-            Toast.makeText(this, "an import is already running", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.wallet_import_running), Toast.LENGTH_SHORT).show()
             return
         }
         // Camera EXIF on the first page pre-ticks "photograph", because a photo wants
@@ -258,7 +262,7 @@ class WalletActivity : Activity() {
         val suggested = try {
             WalletImporter.titleFrom(ImageImport.displayName(this, uris.first()))
         } catch (t: Throwable) {
-            "Document"
+            getString(R.string.wallet_default_title)
         }
         val input = EditText(this).apply {
             setText(suggested)
@@ -270,7 +274,7 @@ class WalletActivity : Activity() {
         // gone. The item screen can still turn the flag off and back on afterwards,
         // which costs one manifest upload and no image data.
         val grey = CheckBox(this).apply {
-            text = "grey (scan or photo): richer tone, +635 ms an entry, cannot pan"
+            text = getString(R.string.wallet_grey_box)
             textSize = 13f
             // A camera file is a photograph, and a photograph wants grey: pre-tick both,
             // as one preset the rider can undo rather than two boxes to discover.
@@ -282,7 +286,7 @@ class WalletActivity : Activity() {
         // rider could import with "photograph" showing and get a plain 1bpp document.
         // That happened on the maintainer's own photos, 2026-08-19.
         val photo = CheckBox(this).apply {
-            text = "photograph: smooth tones by dithering (implies grey; a scan does not want it)"
+            text = getString(R.string.wallet_photo_box)
             textSize = 13f
             isChecked = cameraSource
         }
@@ -301,16 +305,17 @@ class WalletActivity : Activity() {
             addView(photo)
         }
         AlertDialog.Builder(this)
-            .setTitle(if (uris.size == 1) "Import 1 page" else "Import ${uris.size} pages")
-            .setMessage("One item, ${uris.size} page(s). Title:")
+            .setTitle(if (uris.size == 1) getString(R.string.wallet_import_one)
+                else getString(R.string.wallet_import_many, uris.size))
+            .setMessage(getString(R.string.wallet_import_message, uris.size))
             .setView(box)
-            .setPositiveButton("Import") { _, _ ->
+            .setPositiveButton(R.string.wallet_import_ok) { _, _ ->
                 runImport(uris, input.text.toString().trim(),
                     grey = grey.isChecked || photo.isChecked,
                     tone = if (photo.isChecked) WalletPipeline.Tone.PHOTO
                     else WalletPipeline.Tone.DOCUMENT)
             }
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton(R.string.cancel, null)
             .show()
     }
 
@@ -322,23 +327,26 @@ class WalletActivity : Activity() {
     ) {
         busy = true
         btnImport.isEnabled = false
+        btnImportEmpty.isEnabled = false
         tvBusy.visibility = View.VISIBLE
-        tvBusy.text = "rendering ${uris.size} page(s)..."
+        tvBusy.text = getString(R.string.wallet_rendering_pages, uris.size)
         Thread({
             val outcome = WalletImporter.importImages(this, store, uris, title, grey, tone) { p ->
                 MainThread.post {
-                    tvBusy.text = "page ${p.page}/${p.pages}, asset ${p.asset}/${p.assets}"
+                    tvBusy.text = getString(R.string.wallet_import_progress,
+                        p.page, p.pages, p.asset, p.assets)
                 }
             }
             MainThread.post {
                 busy = false
                 btnImport.isEnabled = true
+                btnImportEmpty.isEnabled = true
                 tvBusy.visibility = View.GONE
                 when (outcome) {
                     is WalletImporter.Outcome.Ok -> {
                         val i = outcome.item
                         Toast.makeText(this,
-                            "${i.title}: ${i.assetCount} assets in ${outcome.millis} ms",
+                            getString(R.string.wallet_import_done, i.title),
                             Toast.LENGTH_LONG).show()
                         render()
                         openItem(i.id)
@@ -346,9 +354,9 @@ class WalletActivity : Activity() {
                     is WalletImporter.Outcome.Failed -> {
                         Log.w(TAG, "import failed: ${outcome.message}")
                         AlertDialog.Builder(this)
-                            .setTitle("Import failed")
+                            .setTitle(R.string.wallet_import_failed)
                             .setMessage(outcome.message)
-                            .setPositiveButton("OK", null)
+                            .setPositiveButton(R.string.ok, null)
                             .show()
                     }
                 }
@@ -369,10 +377,10 @@ class WalletActivity : Activity() {
      */
     private class Row(
         val view: View,
-        val state: TextView,
+        val label: TextView,
+        val detail: TextView,
         val bar: ProgressBar,
-        val pct: TextView,
-        val queueButton: Button,
+        val badge: TextView,
     )
 
     private val rows = LinkedHashMap<String, Row>()
@@ -384,168 +392,68 @@ class WalletActivity : Activity() {
         // and reading the stale one during a transfer is what made this screen look
         // frozen.
         val q = WalletSyncSession.queue ?: queue
-        val live = WalletSyncSession.statusLine()
-        tvHead.text = "Wallet: ${wallet.items.size} item(s), " +
-            "wallet version ${wallet.walletVersion}, panel ${wallet.panelName}" +
-            (q?.let {
-                val t = it.totals()
-                "\n${bytes(t.pendingBytes)} pending, ${t.confirmedAssets} of " +
-                    "${t.totalAssets} assets confirmed by the device"
-            } ?: "") +
-            // Said out loud, because "no progress" and "nothing running" look identical
-            // and only one of them is a problem.
-            "\n" + (live ?: "no sync running -- press Sync to the device")
-        barHead.max = 1000
-        barHead.progress = ((q?.totals()?.fraction ?: 0f) * 1000).toInt()
-        tvEmpty.visibility = if (wallet.items.isEmpty()) View.VISIBLE else View.GONE
+        val empty = wallet.items.isEmpty()
+        emptyBlock.visibility = if (empty) View.VISIBLE else View.GONE
+        content.visibility = if (empty) View.GONE else View.VISIBLE
+        tvHead.text = headline(wallet, q)
 
         // Rebuild only when the set of documents or their order changed. A tick is the
-        // common case and it touches text and two bars per row.
+        // common case and it touches text and one bar per row.
         val ids = wallet.items.map { it.id }
         if (ids != rows.keys.toList()) {
             rows.clear()
             list.removeAllViews()
+            val inflater = LayoutInflater.from(this)
             for (item in wallet.items) {
-                val r = row(item, q)
+                val v = inflater.inflate(R.layout.wallet_row, list, false)
+                val r = Row(v,
+                    v.findViewById(R.id.tvWalletRowLabel),
+                    v.findViewById(R.id.tvWalletRowDetail),
+                    v.findViewById(R.id.barWalletRow),
+                    v.findViewById(R.id.tvWalletRowBadge))
+                v.setOnClickListener { openItem(item.id) }
                 rows[item.id] = r
-                list.addView(r.view)
+                list.addView(v)
+                update(r, item, q)
             }
         } else {
             for (item in wallet.items) rows[item.id]?.let { update(it, item, q) }
         }
     }
 
-    /** The parts of a row that change while a sync runs. */
+    /**
+     * One sentence of where the wallet stands. The numbers a maintainer compares
+     * (assets confirmed, wallet version, panel) moved to the Sync screen's
+     * Technical details: a rider asks "is it on the device", not "7 of 10".
+     */
+    private fun headline(wallet: Wallet, q: WalletSyncQueue?): String {
+        val n = wallet.items.size
+        val docs = resources.getQuantityString(R.plurals.wallet_documents, n, n)
+        if (q == null) return getString(R.string.wallet_head_reading, docs)
+        val t = q.totals()
+        return when {
+            WalletSyncSession.queue != null && t.pendingBytes > 0 ->
+                getString(R.string.wallet_head_sending, docs, bytes(t.pendingBytes))
+            t.failedAssets > 0 -> getString(R.string.wallet_head_failed, docs)
+            t.pendingBytes > 0 -> getString(R.string.wallet_head_pending, docs, bytes(t.pendingBytes))
+            else -> getString(R.string.wallet_head_done, docs)
+        }
+    }
+
+    /** The parts of a row that change: name (a rename), meta, badge and the bar. */
     private fun update(r: Row, item: WalletItem, q: WalletSyncQueue?) {
         val st = q?.statusOf(item.id)
-        r.state.text = if (st == null) "..." else buildString {
-            append(st.state.label())
-            append(" -- ${st.confirmedAssets}/${st.assets} assets confirmed")
-            // Brief section 27's own example: "Ready on device / High-resolution
-            // details syncing" is two facts, not one word, so both are shown.
-            if (st.state == SyncState.ERROR && st.usable) {
-                append("\nusable on device, ${st.failedAssets} asset(s) failed")
-            }
-            // Every page of this document is on the card and it still is not "synced",
-            // which reads as a contradiction next to a full bar unless the reason is
-            // said out loud: importing anything rewrites the wallet's index, and the
-            // device reads the index.
-            if (!st.manifestConfirmed && st.assets > 0 && st.confirmedAssets == st.assets) {
-                append("\nall pages on the card, the wallet index still has to go")
-            }
-        }
-        // Bytes, not assets, so a 1.17 MB page image does not look like a stall. Gone,
-        // not empty, for a document nothing has been sent for: an empty bar next to
-        // "local only" invites the reading "sending, 0 percent".
-        val show = st != null && st.fraction > 0f
-        r.bar.visibility = if (show) View.VISIBLE else View.GONE
-        r.pct.visibility = if (show) View.VISIBLE else View.GONE
-        if (show && st != null) {
-            r.bar.progress = (st.fraction * 1000).toInt()
-            r.pct.text = "${(st.fraction * 100).toInt()}% of ${bytes(st.totalBytes)} on the card" +
-                (if (st.inFlightBytes > 0L) ", ${bytes(st.inFlightBytes)} in flight" else "")
-        }
-        val queued = item.id in (q?.queuedItems ?: emptySet())
-        r.queueButton.text = if (queued) "-" else "+"
-    }
-
-    private fun row(item: WalletItem, q: WalletSyncQueue?): Row {
-        val dp = resources.displayMetrics.density
-        val outer = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, (8 * dp).toInt(), 0, (8 * dp).toInt())
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        }
-        val texts = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        texts.addView(TextView(this).apply {
-            text = item.title
-            textSize = 17f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-        })
-        texts.addView(TextView(this).apply {
-            text = "${item.pageCount} page(s), ${item.codeCount} code(s), " +
-                "${item.assetCount} assets, ${bytes(item.rawBytes)}" +
-                (if (item.grey) ", grey" else "")
-            textSize = 12f
-            typeface = android.graphics.Typeface.MONOSPACE
-        })
-        val state = TextView(this).apply {
-            textSize = 12f
-            typeface = android.graphics.Typeface.MONOSPACE
-        }
-        texts.addView(state)
-        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 1000
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = (2 * dp).toInt() }
-        }
-        texts.addView(bar)
-        val pct = TextView(this).apply {
-            textSize = 11f
-            typeface = android.graphics.Typeface.MONOSPACE
-        }
-        texts.addView(pct)
-        texts.setOnClickListener { openItem(item.id) }
-        outer.addView(texts)
-
-        // Queue toggle. Intent, not progress: it says the rider wants this document
-        // on the card, and nothing about whether any of it is there.
-        val queueButton = smallButton("+") {
-            val nowQueued = item.id in (WalletSyncSession.queue ?: queue)?.queuedItems.orEmpty()
-            store.setQueued(item.id, !nowQueued)
-            refreshStates()
-        }
-        outer.addView(queueButton)
-        outer.addView(smallButton("^") { move(item.id, -1) })
-        outer.addView(smallButton("v") { move(item.id, 1) })
-        outer.addView(smallButton("X") { confirmDelete(item) })
-
-        val r = Row(outer, state, bar, pct, queueButton)
-        update(r, item, q)
-        return r
-    }
-
-    private fun smallButton(label: String, onClick: () -> Unit): Button {
-        val dp = resources.displayMetrics.density
-        return Button(this).apply {
-            text = label
-            minWidth = (44 * dp).toInt()
-            minimumWidth = (44 * dp).toInt()
-            setPadding(0, 0, 0, 0)
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            setOnClickListener { onClick() }
-        }
-    }
-
-    private fun move(itemId: String, delta: Int) {
-        store.moveItem(itemId, delta)
-        render()
-        // Reorder rewrites the manifest, so the manifest's hash changed and it is
-        // pending again -- and nothing else is. Brief section 40, visible in the
-        // header's pending figure.
-        refreshStates()
-    }
-
-    private fun confirmDelete(item: WalletItem) {
-        AlertDialog.Builder(this)
-            .setTitle("Delete ${item.title}?")
-            .setMessage("${item.assetCount} assets, ${bytes(item.rawBytes)}. " +
-                "The device has no delete of its own, so this is the only place it happens.")
-            .setPositiveButton("Delete") { _, _ ->
-                store.deleteItem(item.id)
-                render()
-                refreshStates()
-            }
-            .setNegativeButton("Keep", null)
-            .show()
+        r.label.text = item.title
+        r.detail.text = WalletBadge.meta(this, item)
+        WalletBadge.apply(r.badge, st)
+        // Bytes, not assets, so a 1.17 MB page image does not look like a stall. Only
+        // while the document is actually being sent: the spec keeps bars out of
+        // resting rows, and an empty bar next to "Not on device" reads as "sending,
+        // 0 percent".
+        val sending = st != null &&
+            (st.state == SyncState.SYNCING || st.state == SyncState.FULL_QUALITY_SYNCING)
+        r.bar.visibility = if (sending) View.VISIBLE else View.GONE
+        if (sending && st != null) r.bar.progress = (st.fraction * 1000).toInt()
     }
 
     private fun openItem(itemId: String) {

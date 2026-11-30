@@ -69,6 +69,8 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
     private lateinit var barTotal: ProgressBar
+    private lateinit var progressBox: View
+    private lateinit var tvEta: TextView
     private lateinit var barAsset: ProgressBar
     private lateinit var tvLog: TextView
     private lateinit var etHost: EditText
@@ -101,10 +103,21 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
         tvRemains = findViewById(R.id.tvSyncRemains)
         tvProgress = findViewById(R.id.tvSyncProgress)
         barTotal = findViewById(R.id.barSyncTotal)
+        progressBox = findViewById(R.id.syncProgress)
+        tvEta = findViewById(R.id.tvSyncEta)
         barAsset = findViewById(R.id.barSyncAsset)
         tvLog = findViewById(R.id.tvSyncLog)
         etHost = findViewById(R.id.etSyncHost)
         logScroll = findViewById(R.id.syncLogScroll)
+
+        findViewById<android.widget.ImageButton>(R.id.btnSyncBack).setOnClickListener { finish() }
+        findViewById<View>(R.id.syncTechToggle).setOnClickListener {
+            val tech = findViewById<View>(R.id.syncTech)
+            val open = tech.visibility != View.VISIBLE
+            tech.visibility = if (open) View.VISIBLE else View.GONE
+            findViewById<android.widget.ImageView>(R.id.ivSyncTechChevron).rotation =
+                if (open) 90f else 0f
+        }
 
         etHost.setText(getSharedPreferences(PREF, Context.MODE_PRIVATE)
             .getString(PREF_HOST, WalletWifiTransport.DEFAULT_HOST))
@@ -149,7 +162,7 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
         getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
             .putString(PREF_HOST, host).apply()
         if (controller.engine.queue.pending().isEmpty()) {
-            note("nothing pending -- queue an item first")
+            note(getString(R.string.sync_n_nothing_pending))
             return
         }
         val t = controller.wifiTransport(host)
@@ -174,7 +187,7 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
     private fun startBle() {
         val b = bridge
         if (b == null) {
-            note("bridge service not bound yet")
+            note(getString(R.string.sync_n_no_bridge))
             return
         }
         // One transfer channel, and a status line does not say which transfer it is
@@ -184,23 +197,23 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
             return
         }
         if (controller.engine.queue.pending().isEmpty()) {
-            note("nothing pending -- queue an item first")
+            note(getString(R.string.sync_n_nothing_pending))
             return
         }
         // A second press while one sync runs must not start another: the link
         // refuses it too, but saying so here keeps the running one's screen intact.
         if (controller.engine.running || b.walletSyncLinkOrNull()?.active == true) {
-            note("a sync is already running")
+            note(getString(R.string.sync_n_running))
             return
         }
         val address = b.connectedDeviceAddress()
         if (address == null) {
-            note("the device is not connected -- open its wallet")
+            note(getString(R.string.sync_n_not_connected))
             return
         }
         val deviceKey = pairings.deviceKey(address)
         if (deviceKey == null) {
-            note("this phone is not paired with $address -- pair first")
+            note(getString(R.string.sync_n_not_paired, address))
             return
         }
         val link = b.walletSyncLink(controller.mainScheduler)
@@ -268,7 +281,7 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
         try {
             startActivityForResult(intent, REQ_PAIR_CAMERA)
         } catch (e: android.content.ActivityNotFoundException) {
-            note("pairing needs the camera, and this phone has no camera app")
+            note(getString(R.string.sync_n_no_camera))
         }
     }
 
@@ -283,7 +296,7 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
     private fun readyToPair(): Boolean {
         val b = bridge
         if (b == null || b.connectedDeviceAddress() == null) {
-            note("connect to the device first, then open Pair a phone on it")
+            note(getString(R.string.sync_n_connect_first))
             return false
         }
         return true
@@ -319,19 +332,19 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
 
     private fun pairWith(text: String?) {
         if (text == null) {
-            note("no pairing code found in the picture -- hold the phone square to the panel")
+            note(getString(R.string.sync_n_no_code))
             return
         }
         val code = try {
             PairingCode.parse(text)
         } catch (e: SyncChannelException) {
-            note(e.message ?: "not a pairing code")
+            note(e.message ?: getString(R.string.sync_n_not_pairing_code))
             return
         }
         val b = bridge
         val address = b?.connectedDeviceAddress()
         if (b == null || address == null) {
-            note("the device disconnected -- open Pair a phone again")
+            note(getString(R.string.sync_n_disconnected))
             return
         }
         b.walletSyncBlocker()?.let {
@@ -340,7 +353,7 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
         }
         val link = b.walletSyncLink(controller.mainScheduler)
         if (controller.engine.running || link.active) {
-            note("a sync is running -- pair when it is done")
+            note(getString(R.string.sync_n_pair_busy))
             return
         }
         append("pairing: PAIR to $address")
@@ -370,7 +383,7 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
                     return@post
                 }
                 append("pairing: OK paired with $address")
-                note("paired with the device")
+                note(getString(R.string.sync_n_paired))
             }
         }
         // The handshake copied both secrets. The code is single use anyway.
@@ -398,8 +411,7 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
                 conflictAccepted = true
                 append("CONFLICT: ${conflict.message}")
                 append(conflict.remedy)
-                note("card holds a ${conflict.card.label} wallet -- press sync again to " +
-                    "send anyway")
+                note(getString(R.string.sync_n_conflict, conflict.card.label))
                 render()
                 return@probeCardManifest
             }
@@ -498,42 +510,59 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
         // The session is published by WalletSyncController, not here: a sync started
         // from the debug activity has no instance of this screen at all.
 
-        val link = bridge?.snapshot()?.bleState?.name ?: "no service"
-        tvHead.text = "device: BLE $link" +
-            (bridge?.snapshot()?.deviceName?.let { " ($it)" } ?: "") +
-            "\nwallet version ${wallet.walletVersion}, ${wallet.items.size} item(s), " +
-            "panel ${wallet.panelName}, ${wallet.manifestKind.label}" +
-            "\ntransport: ${t?.label ?: "none"}" +
-            (if (controller.engine.running) " -- syncing" else "") +
-            // The card's own manifest kind is part of where the sync stands, not a
-            // footnote: a mismatch means a completed sync the rider cannot see.
-            "\ncard: ${controller.engine.cardManifest.label} wallet" +
-            (controller.engine.manifestConflict?.let {
-                if (it.invisible) " -- THIS SYNC WOULD BE INVISIBLE" else " -- kind mismatch"
-            } ?: "")
+        val link = bridge?.snapshot()?.bleState?.name ?: getString(R.string.sync_no_service)
+        // The card's own manifest kind is part of where the sync stands, not a
+        // footnote: a mismatch means a completed sync the rider cannot see.
+        tvHead.text = getString(R.string.sync_head,
+            link,
+            bridge?.snapshot()?.deviceName?.let { getString(R.string.sync_head_name, it) } ?: "",
+            wallet.walletVersion, wallet.items.size, wallet.panelName,
+            wallet.manifestKind.label,
+            t?.label ?: getString(R.string.sync_transport_none),
+            if (controller.engine.running) getString(R.string.sync_head_syncing) else "",
+            controller.engine.cardManifest.label,
+            controller.engine.manifestConflict?.let {
+                getString(if (it.invisible) R.string.sync_head_invisible
+                          else R.string.sync_head_mismatch)
+            } ?: "") +
+            // The confirmed count and the per-class split are a maintainer's numbers,
+            // so they sit here under Technical details, not in the remains line.
+            "\n" + getString(R.string.sync_remains, totals.pendingAssets, totals.totalAssets) +
+            getString(R.string.sync_remains_confirmed, totals.confirmedAssets) +
+            (if (totals.failedAssets > 0) getString(R.string.sync_remains_failed, totals.failedAssets) else "") +
+            (q.pendingByClass().entries.takeIf { it.isNotEmpty() }?.joinToString(", ") {
+                "${it.key.label} ${bytes(it.value)}"
+            }?.let { "\n" + getString(R.string.sync_remains_class, it) } ?: "")
 
-        tvPending.text = "${bytes(totals.pendingBytes)} pending"
+        // A failed part is said on the surface, not only in the drawer: it is the
+        // one state here the rider has to act on (send again).
+        tvPending.text = when {
+            totals.failedAssets > 0 ->
+                getString(R.string.sync_pending_failed, bytes(totals.pendingBytes), totals.failedAssets)
+            totals.pendingBytes == 0L -> getString(R.string.sync_everything_sent)
+            else -> getString(R.string.sync_pending, bytes(totals.pendingBytes))
+        }
         // Measured first, constant second. The constant said "roughly a minute or two"
         // for a job the arithmetic put at forty (`WalletSyncSession.etaText`), so the
         // constant is now only the answer before this run has measured anything, and it
         // says so.
         val measured = WalletSyncSession.etaText(totals.pendingBytes)
         val eta = measured
-            ?: t?.estimateText(totals.pendingBytes)?.let { "$it (estimate, not measured yet)" }
+            ?: t?.estimateText(totals.pendingBytes)?.let { getString(R.string.sync_eta_estimate, it) }
             ?: ""
-        val byClass = q.pendingByClass().entries.joinToString(", ") {
-            "${it.key.label} ${bytes(it.value)}"
-        }
-        tvRemains.text = buildString {
-            append("${totals.pendingAssets} of ${totals.totalAssets} assets left")
-            append(", ${totals.confirmedAssets} confirmed by the device")
-            if (totals.failedAssets > 0) append(", ${totals.failedAssets} failed")
-            if (byClass.isNotEmpty()) append("\nremaining: $byClass")
-            if (eta.isNotEmpty()) append("\n${t?.label}: $eta")
-        }
-
+        // One unit for the bar and its caption: bytes, over what is on the device plus
+        // what is queued for it. totals.fraction is not used here: its denominator
+        // also counts full resolution nobody asked for, so it sat at 28 percent
+        // with one part left (S10, 2026-11-30).
+        val running = controller.engine.running
+        progressBox.visibility = if (running) View.VISIBLE else View.GONE
+        val scope = totals.confirmedBytes + totals.pendingBytes
+        val done = (totals.confirmedBytes + totals.inFlightBytes).coerceAtMost(scope)
+        tvRemains.text = getString(R.string.item_progress, bytes(done), bytes(scope))
         barTotal.max = 1000
-        barTotal.progress = (totals.fraction * 1000).toInt()
+        barTotal.progress = if (scope <= 0L) 0 else ((done * 1000) / scope).toInt()
+        tvEta.visibility = if (running && eta.isNotEmpty()) View.VISIBLE else View.GONE
+        tvEta.text = getString(R.string.sync_remains_eta, t?.label, eta)
         val inFlight = q.inFlight
         val inFlightAsset = inFlight?.let { key -> q.plan.firstOrNull { it.key == key } }
         // The asset bar is indeterminate for nothing in flight rather than empty: an
@@ -551,12 +580,12 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
             // Running with nothing in flight is the gap between two assets, which a
             // redraw can genuinely land in. Saying "waiting for the transport" there
             // would blame the wire for the app's own handover.
-            if (controller.engine.running) "starting the next asset" else "idle"
+            if (controller.engine.running) getString(R.string.sync_next_asset)
+            else getString(R.string.sync_idle)
         } else {
             val a = q.plan.firstOrNull { it.key == inFlight }
             val sent = q.sentBytes(inFlight)
-            "sending ${a?.cls?.label ?: "?"} $inFlight: " +
-                "${sent} of ${a?.bytes ?: 0} B"
+            getString(R.string.sync_sending, bytes(sent.toLong()), bytes((a?.bytes ?: 0).toLong()))
         }
 
         // Per-item states, so the screen and the list can never disagree: both read
@@ -564,9 +593,10 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
         val sb = StringBuilder()
         for (item in wallet.items) {
             val st = q.statusOf(item.id)
-            sb.append("%-16s %-22s %d/%d assets%s\n".format(
+            sb.append(getString(R.string.sync_item_line,
                 item.title.take(16), st.state.label(), st.confirmedAssets, st.assets,
-                if (st.failedAssets > 0) " ${st.failedAssets} failed" else ""))
+                if (st.failedAssets > 0) getString(R.string.sync_item_failed, st.failedAssets)
+                else "")).append('\n')
         }
         sb.append('\n')
         sb.append(lines.joinToString("\n"))
@@ -578,7 +608,12 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
         while (lines.size > LOG_LINES) lines.removeAt(0)
         MainThread.post {
             render()
-            logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
+            // Follow the log only while Technical details is open; with it closed,
+            // jumping the page to the bottom on every line would pull the rider away
+            // from the buttons.
+            if (findViewById<View>(R.id.syncTech).visibility == View.VISIBLE) {
+                logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
+            }
         }
     }
 

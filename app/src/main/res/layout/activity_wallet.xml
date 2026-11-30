@@ -1,81 +1,165 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The wallet list. Plain views, one screen, same shape as activity_main.xml:
-     a scrolling column with a monospace status block on top. Rows are built in
-     code (WalletActivity.row) so there is no adapter and no RecyclerView. -->
+<!-- The wallet list, per Outline "Dizajn companion aplikácie": sub-screen app
+     bar (arrow-left, sans title, no subtitle), one sentence of where things
+     stand, one primary action, then the documents as list rows
+     (wallet_row.xml). The wallet version, panel and asset counts are not on
+     this screen: they are diagnostics, and the Sync screen keeps them under
+     Technical details. An empty wallet shows the spec's empty state instead
+     of the list ("Prázdny stav": icon, serif title, one line, primary).
+
+     Import is the primary: it is what this screen is for. Sync opens another
+     screen, which the spec's "Aký druh, kedy" makes a secondary. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:fitsSystemWindows="true"
-    android:orientation="vertical"
-    android:padding="16dp">
+    android:orientation="vertical">
 
-    <TextView
-        android:id="@+id/tvWalletHead"
+    <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:fontFamily="monospace"
-        android:paddingBottom="8dp"
-        android:textSize="13sp"
-        android:text="Wallet" />
+        android:layout_height="56dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
 
-    <!-- Whole-wallet progress, bytes. Fed from WalletSyncQueue.Totals.fraction, which
-         counts bytes on the wire, so it moves during a big asset. -->
-    <ProgressBar
-        android:id="@+id/barWalletHead"
-        style="?android:attr/progressBarStyleHorizontal"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginBottom="8dp"
-        android:max="1000" />
+        <ImageButton
+            android:id="@+id/btnWalletBack"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="4dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/back"
+            android:padding="12dp"
+            android:src="@drawable/ic_arrow_left" />
 
-    <Button
-        android:id="@+id/btnWalletImport"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Import pages from gallery"
-        android:textStyle="bold" />
-
-    <Button
-        android:id="@+id/btnWalletSync"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Sync to the device" />
-
-    <TextView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:paddingTop="4dp"
-        android:paddingBottom="8dp"
-        android:textSize="12sp"
-        android:text="Or share pictures to ExplorInk GPS from any app. Several pictures at once become one multi-page item. Use + on a row to queue it for the device." />
-
-    <TextView
-        android:id="@+id/tvWalletBusy"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:fontFamily="monospace"
-        android:paddingBottom="8dp"
-        android:textSize="13sp"
-        android:visibility="gone"
-        android:text="rendering..." />
-
-    <TextView
-        android:id="@+id/tvWalletEmpty"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:paddingTop="12dp"
-        android:textSize="14sp"
-        android:text="No documents yet. Nothing is on the device until the device confirms it." />
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="4dp"
+            android:text="@string/wallet_title"
+            android:textColor="@color/ui_ink"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+    </LinearLayout>
 
     <ScrollView
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1">
+        android:layout_weight="1"
+        android:paddingStart="16dp"
+        android:paddingTop="4dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="16dp">
 
-        <LinearLayout
-            android:id="@+id/walletList"
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+        <!-- Shown while a pick or a share is being rendered. -->
+        <TextView
+            android:id="@+id/tvWalletBusy"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical" />
+            android:fontFamily="@font/ibm_plex_mono_regular"
+            android:paddingBottom="8dp"
+            android:textColor="@color/ui_graphite"
+            android:textSize="12sp"
+            android:visibility="gone"
+            android:text="@string/wallet_rendering" />
+
+        <!-- The empty state. Centred, the one place the serif appears. -->
+        <LinearLayout
+            android:id="@+id/walletEmpty"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_horizontal"
+            android:orientation="vertical"
+            android:paddingTop="48dp"
+            android:visibility="gone">
+
+            <ImageView
+                android:layout_width="30dp"
+                android:layout_height="30dp"
+                android:src="@drawable/ic_wallet"
+                android:tint="@color/ui_ash"
+                android:contentDescription="@null" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:fontFamily="@font/instrument_serif_regular"
+                android:gravity="center"
+                android:text="@string/wallet_empty_title"
+                android:textColor="@color/ui_ink"
+                android:textSize="26sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:gravity="center"
+                android:lineSpacingExtra="4sp"
+                android:text="@string/wallet_empty_body"
+                android:textColor="@color/ui_graphite"
+                android:textSize="15sp" />
+
+            <Button
+                android:id="@+id/btnWalletImportEmpty"
+                style="@style/AppButton.Primary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="24dp"
+                android:text="@string/wallet_import" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/walletContent"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/tvWalletHead"
+                style="@style/Body"
+                android:paddingBottom="12dp" />
+
+            <Button
+                android:id="@+id/btnWalletImport"
+                style="@style/AppButton.Primary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/wallet_import" />
+
+            <Button
+                android:id="@+id/btnWalletSync"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="@string/wallet_sync" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="8dp"
+                android:textColor="@color/ui_ash"
+                android:textSize="11sp"
+                android:text="@string/wallet_share_hint" />
+
+            <View style="@style/HairlineDivider" />
+
+            <TextView
+                style="@style/SectionLabel"
+                android:text="@string/wallet_documents_label" />
+
+            <LinearLayout
+                android:id="@+id/walletList"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:divider="@drawable/divider_hairline"
+                android:orientation="vertical"
+                android:showDividers="middle" />
+        </LinearLayout>
+    </LinearLayout>
     </ScrollView>
 </LinearLayout>

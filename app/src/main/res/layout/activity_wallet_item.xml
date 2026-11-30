@@ -1,88 +1,274 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- One wallet item. A monospace dump of what was rendered, because the numbers
-     are the point: the device viewer cannot show them and a wrong grid or a wrong
-     focal window is invisible otherwise. -->
+<!-- One wallet document, per Outline "Dizajn companion aplikácie". The
+     document's name is the app bar title. Then where it stands (meta, the
+     same badge as the list row, a sentence, a progress bar while partly
+     sent), the one primary action (send it), the options, and the numbers
+     behind a closed Technical details drawer. Delete is last. Queue, reorder
+     and delete moved here off the list row, the way Pins and Map areas keep
+     theirs behind the row. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:fitsSystemWindows="true"
-    android:orientation="vertical"
-    android:padding="16dp">
+    android:orientation="vertical">
 
-    <TextView
-        android:id="@+id/tvItemTitle"
+    <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:paddingBottom="8dp"
-        android:textSize="20sp"
-        android:textStyle="bold"
-        android:text="item" />
+        android:layout_height="56dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <ImageButton
+            android:id="@+id/btnItemBack"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="4dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/back"
+            android:padding="12dp"
+            android:src="@drawable/ic_arrow_left" />
+
+        <TextView
+            android:id="@+id/tvItemTitle"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:layout_weight="1"
+            android:layout_marginStart="4dp"
+            android:textColor="@color/ui_ink"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+    </LinearLayout>
 
     <ScrollView
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1">
+        android:layout_weight="1"
+        android:paddingStart="16dp"
+        android:paddingTop="4dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="16dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+        <!-- Meta line and state badge: the same two things the list row shows
+             (WalletBadge), so the row and this screen cannot disagree. -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/tvItemMeta"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:fontFamily="@font/ibm_plex_mono_regular"
+                android:textColor="@color/ui_ash"
+                android:textSize="11sp" />
+
+            <TextView
+                android:id="@+id/tvItemBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="@font/ibm_plex_mono_regular"
+                android:gravity="center"
+                android:letterSpacing="0.05"
+                android:maxLines="1"
+                android:minWidth="88dp"
+                android:paddingStart="6dp"
+                android:paddingTop="3dp"
+                android:paddingEnd="6dp"
+                android:paddingBottom="3dp"
+                android:textSize="10sp" />
+        </LinearLayout>
+
+        <!-- Where the document stands, in one or two plain sentences. -->
+        <TextView
+            android:id="@+id/tvItemStatus"
+            style="@style/Body"
+            android:paddingTop="12dp" />
+
+        <!-- Determinate progress per Outline "Progres": label left, mono bytes
+             right, 8dp bar. Only while part of the document is on the card and
+             part is not: an empty bar reads as "sending, nothing through yet". -->
+        <LinearLayout
+            android:id="@+id/itemProgress"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/item_progress_label"
+                    android:textColor="@color/ui_graphite"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/tvItemProgress"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="@font/ibm_plex_mono_regular"
+                    android:textColor="@color/ui_ink"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <ProgressBar
+                android:id="@+id/barItemSync"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="8dp"
+                android:layout_marginTop="4dp"
+                android:max="1000" />
+        </LinearLayout>
+
+        <!-- The one primary: put this document on the device. Queues it and opens
+             Sync, which is where sending happens. Hidden once it is queued or
+             already fully on the device. -->
+        <Button
+            android:id="@+id/btnItemSend"
+            style="@style/AppButton.Primary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="@string/item_send" />
+
+        <Button
+            android:id="@+id/btnItemUnqueue"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/item_unqueue" />
+
+        <!-- One button per machine-readable code (phase P5): it opens the code
+             full screen, decoded from the stored asset. -->
+        <LinearLayout
+            android:id="@+id/itemCodes"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+
+        <View style="@style/HairlineDivider" />
+
+        <TextView
+            style="@style/SectionLabel"
+            android:text="@string/item_options_label" />
+
+        <!-- Full resolution on demand. The 1:1 level is most of a document's bytes
+             and is only read when the rider zooms all the way in, so it is deferred
+             until asked for (WalletSyncQueue.fullQuality). -->
+        <Button
+            android:id="@+id/btnItemFull"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content" />
+
+        <!-- The per-document grey toggle. Flipping it rewrites the manifest and
+             nothing else (brief section 40). Disabled with the reason as its label
+             when the grey assets were never built. -->
+        <Button
+            android:id="@+id/btnItemGrey"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp" />
+
+        <!-- Quiet: cheap, repeatable, reversible (Outline "Aký druh, kedy").
+             Rename and reorder each rewrite only the manifest. -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnItemRename"
+                style="@style/AppButton.Quiet"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/item_rename" />
+
+            <Button
+                android:id="@+id/btnItemUp"
+                style="@style/AppButton.Quiet"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/item_move_up" />
+
+            <Button
+                android:id="@+id/btnItemDown"
+                style="@style/AppButton.Quiet"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/item_move_down" />
+        </LinearLayout>
+
+        <View style="@style/HairlineDivider" />
+
+        <!-- Outline "Zásuvka s technickými detailmi": a 48dp graphite summary row
+             with a chevron, opening into the monospace dump. The dump is what a
+             maintainer needs to trust an import (grid, focal window, asset ids);
+             a rider needs none of it on the surface. -->
+        <LinearLayout
+            android:id="@+id/itemTechToggle"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:background="?android:attr/selectableItemBackground"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/technical_details"
+                android:textColor="@color/ui_graphite"
+                android:textSize="15sp" />
+
+            <ImageView
+                android:id="@+id/ivItemTechChevron"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:src="@drawable/ic_chevron_right"
+                android:tint="@color/ui_ash"
+                android:contentDescription="@null" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/tvItemBody"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:fontFamily="monospace"
-            android:textSize="12sp"
-            android:text="" />
+            android:fontFamily="@font/ibm_plex_mono_regular"
+            android:paddingTop="4dp"
+            android:textColor="@color/ui_graphite"
+            android:textIsSelectable="true"
+            android:textSize="11sp"
+            android:visibility="gone" />
+
+        <View style="@style/HairlineDivider" />
+
+        <!-- Destructive, last and alone, never next to the primary. -->
+        <Button
+            android:id="@+id/btnItemDelete"
+            style="@style/AppButton.Destructive"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/item_delete" />
+    </LinearLayout>
     </ScrollView>
-
-    <!-- How much of this document the device has confirmed, in bytes. Gone, not
-         empty, for a document nothing has been sent for. -->
-    <ProgressBar
-        android:id="@+id/barItemSync"
-        style="?android:attr/progressBarStyleHorizontal"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:layout_marginBottom="8dp"
-        android:max="1000"
-        android:visibility="gone" />
-
-    <!-- One row per machine-readable code (phase P5): tapping it opens the code
-         full screen, decoded from the stored asset. -->
-    <LinearLayout
-        android:id="@+id/itemCodes"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="vertical" />
-
-    <!-- Rename: the manifest and nothing else (WalletStore.rename). -->
-    <Button
-        android:id="@+id/btnItemRename"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:textSize="12sp"
-        android:text="rename this document" />
-
-    <!-- Full resolution on demand. The 1:1 level is most of a document's bytes and is
-         only read when the rider zooms all the way in, so it is deferred until asked
-         for (WalletSyncQueue.fullQuality). -->
-    <Button
-        android:id="@+id/btnItemFull"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:textSize="12sp"
-        android:text="full resolution" />
-
-    <!-- The per-document grey toggle. Flipping it rewrites the manifest and
-         nothing else, which is brief section 40's own example of a metadata change
-         that must not re-upload image data. -->
-    <Button
-        android:id="@+id/btnItemGrey"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:textSize="12sp"
-        android:text="grey" />
-
-    <Button
-        android:id="@+id/btnItemDelete"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Delete this item" />
 </LinearLayout>
