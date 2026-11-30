@@ -49,6 +49,9 @@ object WalletBadge {
         return if (item.grey) c.getString(R.string.wallet_row_meta_grey, base) else base
     }
 
+    /** A symbology as a person writes it: "QR", "PDF417", "AZTEC", not "qr". */
+    fun symbology(raw: String): String = raw.uppercase(java.util.Locale.ROOT)
+
     /** kB and MB, never a raw byte count: this is a line a person reads. */
     fun bytes(n: Long): String = when {
         n >= 1024L * 1024 -> "%.1f MB".format(n / (1024.0 * 1024.0))

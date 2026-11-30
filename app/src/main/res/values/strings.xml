@@ -137,13 +137,15 @@
     <string name="sync_n_paired">paired with the device</string>
     <string name="sync_n_conflict">card holds a %1$s wallet - press sync again to send anyway</string>
 
-    <string name="code_gone">code is gone (deleted, or the wallet was rebuilt)</string>
+    <string name="code_gone">This code is gone. It was deleted, or the wallet was rebuilt.</string>
     <string name="code_cannot_read">cannot read %1$s: %2$s</string>
     <string name="code_bad_size">asset is %1$s B, expected %2$s B</string>
     <string name="code_cannot_decrypt">cannot decrypt %1$s: %2$s</string>
-    <string name="code_verified">verified: decoded back out of the stored asset</string>
-    <string name="code_unverified">NOT VERIFIED - do not trust this code</string>
-    <string name="code_sideways">on the device: turn it sideways</string>
-    <string name="code_usual">on the device: hold it as usual</string>
-    <string name="code_caption">%1$s  %2$s  %3$s px/module  qz %4$s  %5$sx%6$s px\n%7$s\n%8$s   asset %9$s</string>
+    <string name="code_verified">Verified: this is exactly what the device will show.</string>
+    <string name="code_unverified">Not verified: this code may not scan.</string>
+    <string name="code_sideways">On the device, turn it sideways.</string>
+    <string name="code_usual">On the device, hold it as usual.</string>
+    <string name="code_meta">%1$s  %2$s  %3$s px/module  qz %4$s  %5$sx%6$s px  asset %7$s</string>
+    <string name="code_title_plain">Code</string>
+    <string name="code_title">%1$s code</string>
 </resources>

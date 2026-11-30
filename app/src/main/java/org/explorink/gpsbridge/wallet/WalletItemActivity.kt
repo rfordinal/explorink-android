@@ -242,7 +242,7 @@ class WalletItemActivity : Activity() {
                     text = getString(
                         if (code.verified) R.string.item_code_button
                         else R.string.item_code_button_unverified,
-                        code.symbology)
+                        WalletBadge.symbology(code.symbology))
                     setOnClickListener {
                         startActivity(Intent(this@WalletItemActivity, WalletCodeActivity::class.java)
                             .putExtra(WalletCodeActivity.EXTRA_ITEM_ID, item.id)

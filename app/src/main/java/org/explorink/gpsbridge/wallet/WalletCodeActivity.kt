@@ -6,6 +6,7 @@ import android.os.Bundle
 import org.explorink.gpsbridge.R
 import android.view.Gravity
 import android.view.ViewGroup
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -41,20 +42,57 @@ class WalletCodeActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Same sub-screen shape as every other wallet screen (activity_pins.xml):
+        // 56dp app bar, arrow-left, 17sp bold title. Built in code because this
+        // screen has no layout file of its own; the bitmap below is the point of it.
+        val dp = resources.displayMetrics.density
+        fun px(v: Int) = (v * dp).toInt()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(getColor(R.color.ui_paper))
-            // Without this the content is laid out at y=0, under the action bar,
-            // and the caption is invisible -- seen on the emulator, fixed here.
-            // Every other screen in this app gets it from its layout XML.
+            // Without this the content is laid out at y=0, under the status bar --
+            // seen on the emulator. Every other screen gets it from its layout XML.
             fitsSystemWindows = true
         }
-        val caption = TextView(this).apply {
-            typeface = resources.getFont(R.font.ibm_plex_mono_regular)
-            textSize = 12f
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(56))
+        }
+        bar.addView(ImageButton(this).apply {
+            setImageResource(R.drawable.ic_arrow_left)
+            val tv = android.util.TypedValue()
+            theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, tv, true)
+            setBackgroundResource(tv.resourceId)
+            setPadding(px(12), px(12), px(12), px(12))
+            contentDescription = getString(R.string.back)
+            layoutParams = LinearLayout.LayoutParams(px(48), px(48)).apply { marginStart = px(4) }
+            setOnClickListener { finish() }
+        })
+        val tvTitle = TextView(this).apply {
+            textSize = 17f
             setTextColor(getColor(R.color.ui_ink))
-            val dp = resources.displayMetrics.density
-            setPadding((16 * dp).toInt(), (16 * dp).toInt(), (16 * dp).toInt(), (8 * dp).toInt())
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { marginStart = px(4) }
+        }
+        // Until the code is read, and if it cannot be: the plain word, not a blank bar.
+        tvTitle.setText(R.string.code_title_plain)
+        bar.addView(tvTitle)
+        // Whether the code can be trusted, said as a sentence. The numbers behind it
+        // (module size, quiet zone, asset id) stay underneath in the meta scale.
+        val caption = TextView(this).apply {
+            textSize = 15f
+            setLineSpacing(px(4).toFloat(), 1f)
+            setTextColor(getColor(R.color.ui_graphite))
+            setPadding(px(16), px(4), px(16), px(4))
+        }
+        val meta = TextView(this).apply {
+            typeface = resources.getFont(R.font.ibm_plex_mono_regular)
+            textSize = 11f
+            setTextColor(getColor(R.color.ui_ash))
+            setPadding(px(16), 0, px(16), px(8))
         }
         val image = ImageView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -62,7 +100,9 @@ class WalletCodeActivity : Activity() {
             scaleType = ImageView.ScaleType.FIT_CENTER
             setBackgroundColor(getColor(R.color.ui_paper))
         }
+        root.addView(bar)
         root.addView(caption)
+        root.addView(meta)
         root.addView(image)
         setContentView(root)
 
@@ -76,7 +116,7 @@ class WalletCodeActivity : Activity() {
             caption.setText(R.string.code_gone)
             return
         }
-        title = "${code.symbology} ${code.id}"
+        tvTitle.text = getString(R.string.code_title, WalletBadge.symbology(code.symbology))
 
         val panel = Panels.byName(wallet.panelName)
         val file = store.assetFile(code.assetId, "dat")
@@ -105,13 +145,15 @@ class WalletCodeActivity : Activity() {
         }
         val shown = CodeReader.assetImage(payload, panel, code.presentation)
         image.setImageBitmap(bitmapOf(shown))
-        caption.text = getString(R.string.code_caption,
-            code.symbology, code.orientation, code.moduleSize, code.quietZone,
-            code.codeWidthPx, code.codeHeightPx,
-            getString(if (code.verified) R.string.code_verified else R.string.code_unverified),
-            getString(if (code.presentation == WalletFormat.PRESENTATION_LANDSCAPE)
-                R.string.code_sideways else R.string.code_usual),
-            code.assetId)
+        caption.text = getString(if (code.verified) R.string.code_verified else R.string.code_unverified) +
+            " " + getString(if (code.presentation == WalletFormat.PRESENTATION_LANDSCAPE)
+                R.string.code_sideways else R.string.code_usual)
+        // Unverified is the one state here the rider must not miss: warn, the
+        // spec's "look at this" signal, on that one line only.
+        if (!code.verified) caption.setTextColor(getColor(R.color.ui_warn))
+        meta.text = getString(R.string.code_meta,
+            WalletBadge.symbology(code.symbology), code.orientation, code.moduleSize,
+            code.quietZone, code.codeWidthPx, code.codeHeightPx, code.assetId)
         caption.gravity = Gravity.START
     }
 
