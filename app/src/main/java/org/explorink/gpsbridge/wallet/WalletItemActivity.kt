@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.widget.EditText
+import android.widget.ImageButton
 import android.widget.Toast
 import android.os.Bundle
 import android.os.Handler
@@ -39,6 +40,7 @@ class WalletItemActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_wallet_item)
+        findViewById<ImageButton>(R.id.btnItemBack).setOnClickListener { finish() }
         render()
     }
 
@@ -81,8 +83,8 @@ class WalletItemActivity : Activity() {
         val btnDelete = findViewById<Button>(R.id.btnItemDelete)
 
         if (item == null) {
-            tvTitle.text = "Item is gone"
-            tvBody.text = "It was deleted, or this wallet was rebuilt."
+            tvTitle.setText(R.string.item_gone_title)
+            tvBody.setText(R.string.item_gone_body)
             findViewById<LinearLayout>(R.id.itemCodes).removeAllViews()
             btnDelete.isEnabled = false
             return
@@ -104,13 +106,13 @@ class WalletItemActivity : Activity() {
         btnDelete.isEnabled = true
         btnDelete.setOnClickListener {
             AlertDialog.Builder(this)
-                .setTitle("Delete ${item.title}?")
-                .setMessage("${item.assetCount} assets. The device cannot delete anything itself.")
-                .setPositiveButton("Delete") { _, _ ->
+                .setTitle(getString(R.string.wallet_delete_title, item.title))
+                .setMessage(getString(R.string.item_delete_message, item.assetCount))
+                .setPositiveButton(R.string.wallet_delete_yes) { _, _ ->
                     store.deleteItem(item.id)
                     finish()
                 }
-                .setNegativeButton("Keep", null)
+                .setNegativeButton(R.string.wallet_delete_no, null)
                 .show()
         }
     }
@@ -129,14 +131,16 @@ class WalletItemActivity : Activity() {
         box.removeAllViews()
         for (page in item.pages) {
             for (code in page.codes) {
-                box.addView(Button(this).apply {
+                box.addView(Button(this, null, 0, R.style.AppButton).apply {
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT)
-                    isAllCaps = false
-                    text = "${page.id} ${code.id}  ${code.symbology}  ${code.orientation}" +
-                        "  ${code.moduleSize} px/module  " +
-                        (if (code.verified) "verified" else "NOT VERIFIED")
+                        ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = (8 * resources.displayMetrics.density).toInt()
+                    }
+                    text = getString(R.string.item_code_button,
+                        page.id, code.id, code.symbology, code.orientation, code.moduleSize,
+                        getString(if (code.verified) R.string.item_code_verified
+                                  else R.string.item_code_unverified))
                     setOnClickListener {
                         startActivity(Intent(this@WalletItemActivity, WalletCodeActivity::class.java)
                             .putExtra(WalletCodeActivity.EXTRA_ITEM_ID, item.id)
@@ -200,18 +204,17 @@ class WalletItemActivity : Activity() {
      */
     private fun renderRename(item: WalletItem) {
         val btn = findViewById<Button>(R.id.btnItemRename)
-        btn.text = "rename this document"
+        btn.setText(R.string.item_rename)
         btn.setOnClickListener {
             val input = EditText(this).apply {
                 setText(item.title)
                 setSelection(text.length)
             }
             AlertDialog.Builder(this)
-                .setTitle("Rename")
-                .setMessage("Shown on the device's list. Up to " +
-                    "${WalletFormat.TITLE_MAX_BYTES} bytes; longer names are cut.")
+                .setTitle(R.string.item_rename_title)
+                .setMessage(getString(R.string.item_rename_message, WalletFormat.TITLE_MAX_BYTES))
                 .setView(input)
-                .setPositiveButton("Rename") { _, _ ->
+                .setPositiveButton(R.string.item_rename_title) { _, _ ->
                     val wanted = input.text.toString()
                     val before = item.title
                     val after = store.rename(item.id, wanted).items
@@ -219,15 +222,15 @@ class WalletItemActivity : Activity() {
                     loadedWallet = null
                     render()
                     if (after == before) {
-                        Toast.makeText(this, "not renamed: blank, or the same name",
+                        Toast.makeText(this, R.string.item_rename_not_renamed,
                             Toast.LENGTH_SHORT).show()
                     } else if (after != wanted.trim()) {
                         // Said out loud rather than silently: the rider typed something
                         // longer than the field holds.
-                        Toast.makeText(this, "cut to fit: $after", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, getString(R.string.item_rename_cut, after), Toast.LENGTH_LONG).show()
                     }
                 }
-                .setNegativeButton("Cancel", null)
+                .setNegativeButton(R.string.cancel, null)
                 .show()
         }
     }
@@ -241,10 +244,10 @@ class WalletItemActivity : Activity() {
                 state.confirmed, state.errors, state.queued, state.fullQuality)
                 .deferredBytes(item.id)
         btn.text = when {
-            asked && pending > 0L -> "full resolution: asked for, ${bytes(pending)} still to send"
-            asked -> "full resolution: on the device"
-            pending == 0L -> "full resolution: already on the device"
-            else -> "send full resolution too (+${bytes(pending)})"
+            asked && pending > 0L -> getString(R.string.item_full_asked_pending, bytes(pending))
+            asked -> getString(R.string.item_full_asked)
+            pending == 0L -> getString(R.string.item_full_already)
+            else -> getString(R.string.item_full_send, bytes(pending))
         }
         btn.isEnabled = !asked && pending > 0L
         btn.setOnClickListener {
@@ -265,9 +268,9 @@ class WalletItemActivity : Activity() {
         val has = store.hasGreyAssets(item)
         btn.isEnabled = has
         btn.text = when {
-            !has -> "grey: not built -- re-import this document with grey ticked"
-            item.grey -> "grey is ON -- tap to draw this document 1bpp"
-            else -> "grey is OFF -- tap to draw this document grey"
+            !has -> getString(R.string.item_grey_not_built)
+            item.grey -> getString(R.string.item_grey_on)
+            else -> getString(R.string.item_grey_off)
         }
         btn.setOnClickListener {
             store.setGrey(item.id, !item.grey)

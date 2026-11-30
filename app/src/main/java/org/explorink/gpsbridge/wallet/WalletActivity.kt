@@ -12,6 +12,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.ImageButton
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -101,6 +102,7 @@ class WalletActivity : Activity() {
         btnImport = findViewById(R.id.btnWalletImport)
         list = findViewById(R.id.walletList)
         barHead = findViewById(R.id.barWalletHead)
+        findViewById<ImageButton>(R.id.btnWalletBack).setOnClickListener { finish() }
         btnImport.setOnClickListener { pickImages() }
         findViewById<Button>(R.id.btnWalletSync).setOnClickListener {
             startActivity(Intent(this, WalletSyncActivity::class.java))
@@ -167,7 +169,7 @@ class WalletActivity : Activity() {
         try {
             startActivityForResult(intent, REQ_PICK)
         } catch (t: Throwable) {
-            Toast.makeText(this, "no picker on this device", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, getString(R.string.wallet_no_picker), Toast.LENGTH_LONG).show()
         }
     }
 
@@ -239,7 +241,7 @@ class WalletActivity : Activity() {
 
     private fun askTitleThenImport(uris: List<Uri>) {
         if (busy) {
-            Toast.makeText(this, "an import is already running", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.wallet_import_running), Toast.LENGTH_SHORT).show()
             return
         }
         // Camera EXIF on the first page pre-ticks "photograph", because a photo wants
@@ -258,7 +260,7 @@ class WalletActivity : Activity() {
         val suggested = try {
             WalletImporter.titleFrom(ImageImport.displayName(this, uris.first()))
         } catch (t: Throwable) {
-            "Document"
+            getString(R.string.wallet_default_title)
         }
         val input = EditText(this).apply {
             setText(suggested)
@@ -270,7 +272,7 @@ class WalletActivity : Activity() {
         // gone. The item screen can still turn the flag off and back on afterwards,
         // which costs one manifest upload and no image data.
         val grey = CheckBox(this).apply {
-            text = "grey (scan or photo): richer tone, +635 ms an entry, cannot pan"
+            text = getString(R.string.wallet_grey_box)
             textSize = 13f
             // A camera file is a photograph, and a photograph wants grey: pre-tick both,
             // as one preset the rider can undo rather than two boxes to discover.
@@ -282,7 +284,7 @@ class WalletActivity : Activity() {
         // rider could import with "photograph" showing and get a plain 1bpp document.
         // That happened on the maintainer's own photos, 2026-08-19.
         val photo = CheckBox(this).apply {
-            text = "photograph: smooth tones by dithering (implies grey; a scan does not want it)"
+            text = getString(R.string.wallet_photo_box)
             textSize = 13f
             isChecked = cameraSource
         }
@@ -301,16 +303,17 @@ class WalletActivity : Activity() {
             addView(photo)
         }
         AlertDialog.Builder(this)
-            .setTitle(if (uris.size == 1) "Import 1 page" else "Import ${uris.size} pages")
-            .setMessage("One item, ${uris.size} page(s). Title:")
+            .setTitle(if (uris.size == 1) getString(R.string.wallet_import_one)
+                else getString(R.string.wallet_import_many, uris.size))
+            .setMessage(getString(R.string.wallet_import_message, uris.size))
             .setView(box)
-            .setPositiveButton("Import") { _, _ ->
+            .setPositiveButton(R.string.wallet_import_ok) { _, _ ->
                 runImport(uris, input.text.toString().trim(),
                     grey = grey.isChecked || photo.isChecked,
                     tone = if (photo.isChecked) WalletPipeline.Tone.PHOTO
                     else WalletPipeline.Tone.DOCUMENT)
             }
-            .setNegativeButton("Cancel", null)
+            .setNegativeButton(R.string.cancel, null)
             .show()
     }
 
@@ -323,11 +326,12 @@ class WalletActivity : Activity() {
         busy = true
         btnImport.isEnabled = false
         tvBusy.visibility = View.VISIBLE
-        tvBusy.text = "rendering ${uris.size} page(s)..."
+        tvBusy.text = getString(R.string.wallet_rendering_pages, uris.size)
         Thread({
             val outcome = WalletImporter.importImages(this, store, uris, title, grey, tone) { p ->
                 MainThread.post {
-                    tvBusy.text = "page ${p.page}/${p.pages}, asset ${p.asset}/${p.assets}"
+                    tvBusy.text = getString(R.string.wallet_import_progress,
+                        p.page, p.pages, p.asset, p.assets)
                 }
             }
             MainThread.post {
@@ -338,7 +342,8 @@ class WalletActivity : Activity() {
                     is WalletImporter.Outcome.Ok -> {
                         val i = outcome.item
                         Toast.makeText(this,
-                            "${i.title}: ${i.assetCount} assets in ${outcome.millis} ms",
+                            getString(R.string.wallet_import_done,
+                                i.title, i.assetCount, outcome.millis),
                             Toast.LENGTH_LONG).show()
                         render()
                         openItem(i.id)
@@ -346,9 +351,9 @@ class WalletActivity : Activity() {
                     is WalletImporter.Outcome.Failed -> {
                         Log.w(TAG, "import failed: ${outcome.message}")
                         AlertDialog.Builder(this)
-                            .setTitle("Import failed")
+                            .setTitle(R.string.wallet_import_failed)
                             .setMessage(outcome.message)
-                            .setPositiveButton("OK", null)
+                            .setPositiveButton(R.string.ok, null)
                             .show()
                     }
                 }
@@ -385,16 +390,16 @@ class WalletActivity : Activity() {
         // frozen.
         val q = WalletSyncSession.queue ?: queue
         val live = WalletSyncSession.statusLine()
-        tvHead.text = "Wallet: ${wallet.items.size} item(s), " +
-            "wallet version ${wallet.walletVersion}, panel ${wallet.panelName}" +
+        tvHead.text = getString(R.string.wallet_head,
+            wallet.items.size, wallet.walletVersion, wallet.panelName) +
             (q?.let {
                 val t = it.totals()
-                "\n${bytes(t.pendingBytes)} pending, ${t.confirmedAssets} of " +
-                    "${t.totalAssets} assets confirmed by the device"
+                "\n" + getString(R.string.wallet_head_pending,
+                    bytes(t.pendingBytes), t.confirmedAssets, t.totalAssets)
             } ?: "") +
             // Said out loud, because "no progress" and "nothing running" look identical
             // and only one of them is a problem.
-            "\n" + (live ?: "no sync running -- press Sync to the device")
+            "\n" + (live ?: getString(R.string.wallet_no_sync))
         barHead.max = 1000
         barHead.progress = ((q?.totals()?.fraction ?: 0f) * 1000).toInt()
         tvEmpty.visibility = if (wallet.items.isEmpty()) View.VISIBLE else View.GONE
@@ -419,19 +424,19 @@ class WalletActivity : Activity() {
     private fun update(r: Row, item: WalletItem, q: WalletSyncQueue?) {
         val st = q?.statusOf(item.id)
         r.state.text = if (st == null) "..." else buildString {
-            append(st.state.label())
-            append(" -- ${st.confirmedAssets}/${st.assets} assets confirmed")
+            append(getString(R.string.wallet_row_state,
+                st.state.label(), st.confirmedAssets, st.assets))
             // Brief section 27's own example: "Ready on device / High-resolution
             // details syncing" is two facts, not one word, so both are shown.
             if (st.state == SyncState.ERROR && st.usable) {
-                append("\nusable on device, ${st.failedAssets} asset(s) failed")
+                append("\n" + getString(R.string.wallet_row_usable, st.failedAssets))
             }
             // Every page of this document is on the card and it still is not "synced",
             // which reads as a contradiction next to a full bar unless the reason is
             // said out loud: importing anything rewrites the wallet's index, and the
             // device reads the index.
             if (!st.manifestConfirmed && st.assets > 0 && st.confirmedAssets == st.assets) {
-                append("\nall pages on the card, the wallet index still has to go")
+                append("\n" + getString(R.string.wallet_row_index_pending))
             }
         }
         // Bytes, not assets, so a 1.17 MB page image does not look like a stall. Gone,
@@ -442,18 +447,21 @@ class WalletActivity : Activity() {
         r.pct.visibility = if (show) View.VISIBLE else View.GONE
         if (show && st != null) {
             r.bar.progress = (st.fraction * 1000).toInt()
-            r.pct.text = "${(st.fraction * 100).toInt()}% of ${bytes(st.totalBytes)} on the card" +
-                (if (st.inFlightBytes > 0L) ", ${bytes(st.inFlightBytes)} in flight" else "")
+            r.pct.text = getString(R.string.wallet_row_pct,
+                (st.fraction * 100).toInt(), bytes(st.totalBytes)) +
+                (if (st.inFlightBytes > 0L)
+                    getString(R.string.wallet_row_inflight, bytes(st.inFlightBytes)) else "")
         }
         val queued = item.id in (q?.queuedItems ?: emptySet())
-        r.queueButton.text = if (queued) "-" else "+"
+        r.queueButton.text = getString(
+            if (queued) R.string.wallet_row_unqueue else R.string.wallet_row_queue)
     }
 
     private fun row(item: WalletItem, q: WalletSyncQueue?): Row {
-        val dp = resources.displayMetrics.density
         val outer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, (8 * dp).toInt(), 0, (8 * dp).toInt())
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, dp(8))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
@@ -465,58 +473,61 @@ class WalletActivity : Activity() {
         texts.addView(TextView(this).apply {
             text = item.title
             textSize = 17f
+            setTextColor(getColor(R.color.ui_ink))
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         })
         texts.addView(TextView(this).apply {
-            text = "${item.pageCount} page(s), ${item.codeCount} code(s), " +
-                "${item.assetCount} assets, ${bytes(item.rawBytes)}" +
-                (if (item.grey) ", grey" else "")
-            textSize = 12f
-            typeface = android.graphics.Typeface.MONOSPACE
+            text = getString(
+                if (item.grey) R.string.wallet_row_details_grey else R.string.wallet_row_details,
+                item.pageCount, item.codeCount, item.assetCount, bytes(item.rawBytes))
+            monoLine(12f)
         })
-        val state = TextView(this).apply {
-            textSize = 12f
-            typeface = android.graphics.Typeface.MONOSPACE
-        }
+        val state = TextView(this).apply { monoLine(12f) }
         texts.addView(state)
         val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 1000
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = (2 * dp).toInt() }
+            ).apply { topMargin = dp(2) }
         }
         texts.addView(bar)
-        val pct = TextView(this).apply {
-            textSize = 11f
-            typeface = android.graphics.Typeface.MONOSPACE
-        }
+        val pct = TextView(this).apply { monoLine(11f) }
         texts.addView(pct)
         texts.setOnClickListener { openItem(item.id) }
         outer.addView(texts)
 
         // Queue toggle. Intent, not progress: it says the rider wants this document
         // on the card, and nothing about whether any of it is there.
-        val queueButton = smallButton("+") {
+        val queueButton = smallButton(R.string.wallet_row_queue, R.style.AppButton) {
             val nowQueued = item.id in (WalletSyncSession.queue ?: queue)?.queuedItems.orEmpty()
             store.setQueued(item.id, !nowQueued)
             refreshStates()
         }
         outer.addView(queueButton)
-        outer.addView(smallButton("^") { move(item.id, -1) })
-        outer.addView(smallButton("v") { move(item.id, 1) })
-        outer.addView(smallButton("X") { confirmDelete(item) })
+        outer.addView(smallButton(R.string.wallet_row_up, R.style.AppButton_Quiet) { move(item.id, -1) })
+        outer.addView(smallButton(R.string.wallet_row_down, R.style.AppButton_Quiet) { move(item.id, 1) })
+        outer.addView(smallButton(R.string.wallet_row_delete, R.style.AppButton_Destructive) { confirmDelete(item) })
 
         val r = Row(outer, state, bar, pct, queueButton)
         update(r, item, q)
         return r
     }
 
-    private fun smallButton(label: String, onClick: () -> Unit): Button {
-        val dp = resources.displayMetrics.density
-        return Button(this).apply {
-            text = label
-            minWidth = (44 * dp).toInt()
-            minimumWidth = (44 * dp).toInt()
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    /** A numbers line: IBM Plex Mono, graphite, the design system's monospace scale. */
+    private fun TextView.monoLine(size: Float) {
+        textSize = size
+        typeface = resources.getFont(R.font.ibm_plex_mono_regular)
+        setTextColor(getColor(R.color.ui_graphite))
+    }
+
+    /** A row control, built through the shared button styles so it cannot drift from them. */
+    private fun smallButton(label: Int, style: Int, onClick: () -> Unit): Button {
+        return Button(this, null, 0, style).apply {
+            setText(label)
+            minWidth = dp(44)
+            minimumWidth = dp(44)
             setPadding(0, 0, 0, 0)
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
@@ -536,15 +547,15 @@ class WalletActivity : Activity() {
 
     private fun confirmDelete(item: WalletItem) {
         AlertDialog.Builder(this)
-            .setTitle("Delete ${item.title}?")
-            .setMessage("${item.assetCount} assets, ${bytes(item.rawBytes)}. " +
-                "The device has no delete of its own, so this is the only place it happens.")
-            .setPositiveButton("Delete") { _, _ ->
+            .setTitle(getString(R.string.wallet_delete_title, item.title))
+            .setMessage(getString(R.string.wallet_delete_message,
+                item.assetCount, bytes(item.rawBytes)))
+            .setPositiveButton(R.string.wallet_delete_yes) { _, _ ->
                 store.deleteItem(item.id)
                 render()
                 refreshStates()
             }
-            .setNegativeButton("Keep", null)
+            .setNegativeButton(R.string.wallet_delete_no, null)
             .show()
     }
 

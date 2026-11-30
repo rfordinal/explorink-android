@@ -1,160 +1,200 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The Wallet Sync screen (brief section 56): connection, pending amount,
      current transport, current progress, what remains, and the transport choice.
-     Same plain-views shape as activity_wallet.xml (no adapter, no Compose). -->
+     Sub-screen app bar copied from activity_pins.xml. Monospace is kept only for
+     the blocks of numbers the rider compares: the connection head, the bytes
+     remaining, the in-flight figure and the log. The pending amount is a headline,
+     so it takes the sans scale. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:fitsSystemWindows="true"
-    android:orientation="vertical"
-    android:padding="16dp">
-
-    <TextView
-        android:id="@+id/tvSyncHead"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:fontFamily="monospace"
-        android:paddingBottom="8dp"
-        android:textSize="13sp"
-        android:text="reading the wallet..." />
-
-    <TextView
-        android:id="@+id/tvSyncPending"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:paddingBottom="4dp"
-        android:textSize="20sp"
-        android:textStyle="bold"
-        android:text="-" />
-
-    <!-- Whole wallet, bytes, in-flight bytes included (WalletSyncQueue.Totals.fraction).
-         max is 1000 rather than 100 so a 4 MB wallet moves between two redraws. -->
-    <ProgressBar
-        android:id="@+id/barSyncTotal"
-        style="?android:attr/progressBarStyleHorizontal"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginBottom="4dp"
-        android:max="1000" />
-
-    <TextView
-        android:id="@+id/tvSyncRemains"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:fontFamily="monospace"
-        android:paddingBottom="8dp"
-        android:textSize="12sp"
-        android:text="-" />
-
-    <TextView
-        android:id="@+id/tvSyncProgress"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:fontFamily="monospace"
-        android:paddingBottom="8dp"
-        android:textSize="12sp"
-        android:text="idle" />
-
-    <!-- The asset on the wire right now. Hidden, not zeroed, between two assets:
-         an empty bar reads as no progress rather than as nothing in flight. -->
-    <ProgressBar
-        android:id="@+id/barSyncAsset"
-        style="?android:attr/progressBarStyleHorizontal"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginBottom="8dp"
-        android:max="1000" />
+    android:orientation="vertical">
 
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
+        android:layout_height="56dp"
+        android:gravity="center_vertical"
         android:orientation="horizontal">
+
+        <ImageButton
+            android:id="@+id/btnSyncBack"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="4dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/back"
+            android:padding="12dp"
+            android:src="@drawable/ic_arrow_left" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_gravity="center_vertical"
-            android:paddingEnd="8dp"
+            android:layout_marginStart="4dp"
+            android:text="@string/sync_title"
+            android:textColor="@color/ui_ink"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:orientation="vertical"
+        android:paddingStart="16dp"
+        android:paddingTop="4dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="16dp">
+
+        <TextView
+            android:id="@+id/tvSyncHead"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fontFamily="@font/ibm_plex_mono_regular"
+            android:paddingBottom="8dp"
+            android:textColor="@color/ui_graphite"
             android:textSize="12sp"
-            android:text="device" />
+            android:text="@string/sync_reading" />
+
+        <TextView
+            android:id="@+id/tvSyncPending"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingBottom="4dp"
+            android:textColor="@color/ui_ink"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+
+        <!-- Whole wallet, bytes, in-flight bytes included (WalletSyncQueue.Totals.fraction).
+             max is 1000 rather than 100 so a 4 MB wallet moves between two redraws. -->
+        <ProgressBar
+            android:id="@+id/barSyncTotal"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="4dp"
+            android:max="1000" />
+
+        <TextView
+            android:id="@+id/tvSyncRemains"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fontFamily="@font/ibm_plex_mono_regular"
+            android:paddingBottom="8dp"
+            android:textColor="@color/ui_graphite"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/tvSyncProgress"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fontFamily="@font/ibm_plex_mono_regular"
+            android:paddingBottom="8dp"
+            android:textColor="@color/ui_graphite"
+            android:textSize="12sp"
+            android:text="@string/sync_idle" />
+
+        <!-- The asset on the wire right now. Hidden, not zeroed, between two assets:
+             an empty bar reads as no progress rather than as nothing in flight. -->
+        <ProgressBar
+            android:id="@+id/barSyncAsset"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
+            android:max="1000" />
+
+        <TextView
+            style="@style/SectionLabel"
+            android:text="@string/sync_device_label" />
 
         <EditText
             android:id="@+id/etSyncHost"
-            android:layout_width="0dp"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
             android:hint="192.168.69.20"
             android:importantForAutofill="no"
             android:inputType="text"
             android:textSize="14sp" />
-    </LinearLayout>
-
-    <Button
-        android:id="@+id/btnSyncWifi"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Wireless Fast Sync (Wi-Fi)"
-        android:textStyle="bold" />
-
-    <Button
-        android:id="@+id/btnSyncBle"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Continue with BLE" />
-
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal">
 
         <Button
-            android:id="@+id/btnSyncPairScan"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="Pair: scan code" />
-
-        <Button
-            android:id="@+id/btnSyncPairImage"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="Pair: from image" />
-    </LinearLayout>
-
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal">
-
-        <Button
-            android:id="@+id/btnSyncQueueAll"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="Queue all" />
-
-        <Button
-            android:id="@+id/btnSyncStop"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="Stop" />
-    </LinearLayout>
-
-    <ScrollView
-        android:id="@+id/syncLogScroll"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1">
-
-        <TextView
-            android:id="@+id/tvSyncLog"
+            android:id="@+id/btnSyncWifi"
+            style="@style/AppButton.Primary"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:fontFamily="monospace"
-            android:paddingTop="8dp"
-            android:textSize="11sp"
-            android:text="" />
-    </ScrollView>
+            android:layout_marginTop="8dp"
+            android:text="@string/sync_wifi" />
+
+        <Button
+            android:id="@+id/btnSyncBle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/sync_ble" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnSyncPairScan"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="4dp"
+                android:layout_weight="1"
+                android:text="@string/sync_pair_scan" />
+
+            <Button
+                android:id="@+id/btnSyncPairImage"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:layout_weight="1"
+                android:text="@string/sync_pair_image" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnSyncQueueAll"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="4dp"
+                android:layout_weight="1"
+                android:text="@string/sync_queue_all" />
+
+            <Button
+                android:id="@+id/btnSyncStop"
+                style="@style/AppButton.Quiet"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:layout_weight="1"
+                android:text="@string/sync_stop" />
+        </LinearLayout>
+
+        <View style="@style/HairlineDivider" />
+
+        <ScrollView
+            android:id="@+id/syncLogScroll"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <TextView
+                android:id="@+id/tvSyncLog"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="@font/ibm_plex_mono_regular"
+                android:textColor="@color/ui_graphite"
+                android:textSize="11sp" />
+        </ScrollView>
+    </LinearLayout>
 </LinearLayout>

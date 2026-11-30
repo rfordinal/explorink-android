@@ -2,8 +2,8 @@ package org.explorink.gpsbridge.wallet
 
 import android.app.Activity
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.os.Bundle
+import org.explorink.gpsbridge.R
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.ImageView
@@ -30,6 +30,11 @@ class WalletCodeActivity : Activity() {
     companion object {
         const val EXTRA_ITEM_ID = "itemId"
         const val EXTRA_CODE_ID = "codeId"
+
+        /** The code bitmap is panel data, not UI: true black on true white, so what is
+         *  scanned off the phone is what the panel draws. Not a design token. */
+        private const val PIXEL_BLACK = -0x1000000
+        private const val PIXEL_WHITE = -0x1
     }
 
     private val store: WalletStore by lazy { WalletImporter.store(this) }
@@ -38,23 +43,24 @@ class WalletCodeActivity : Activity() {
         super.onCreate(savedInstanceState)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(getColor(R.color.ui_paper))
             // Without this the content is laid out at y=0, under the action bar,
             // and the caption is invisible -- seen on the emulator, fixed here.
             // Every other screen in this app gets it from its layout XML.
             fitsSystemWindows = true
         }
         val caption = TextView(this).apply {
-            typeface = android.graphics.Typeface.MONOSPACE
+            typeface = resources.getFont(R.font.ibm_plex_mono_regular)
             textSize = 12f
-            setTextColor(Color.BLACK)
-            setPadding(16, 16, 16, 8)
+            setTextColor(getColor(R.color.ui_ink))
+            val dp = resources.displayMetrics.density
+            setPadding((16 * dp).toInt(), (16 * dp).toInt(), (16 * dp).toInt(), (8 * dp).toInt())
         }
         val image = ImageView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
             scaleType = ImageView.ScaleType.FIT_CENTER
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(getColor(R.color.ui_paper))
         }
         root.addView(caption)
         root.addView(image)
@@ -67,7 +73,7 @@ class WalletCodeActivity : Activity() {
         val page = item?.pages?.firstOrNull { p -> p.codes.any { it.id == codeId } }
         val code = page?.codes?.firstOrNull { it.id == codeId }
         if (code == null) {
-            caption.text = "code is gone (deleted, or the wallet was rebuilt)"
+            caption.setText(R.string.code_gone)
             return
         }
         title = "${code.symbology} ${code.id}"
@@ -77,12 +83,12 @@ class WalletCodeActivity : Activity() {
         val bytes = try {
             file.readBytes()
         } catch (t: Throwable) {
-            caption.text = "cannot read ${file.name}: $t"
+            caption.text = getString(R.string.code_cannot_read, file.name, t.toString())
             return
         }
         if (bytes.size != WalletFormat.ASSET_HEADER_LEN + panel.assetBytes) {
-            caption.text = "asset is ${bytes.size} B, expected " +
-                "${WalletFormat.ASSET_HEADER_LEN + panel.assetBytes} B"
+            caption.text = getString(R.string.code_bad_size, bytes.size,
+                WalletFormat.ASSET_HEADER_LEN + panel.assetBytes)
             return
         }
         // Decrypt if the tree is encrypted. Reading the body straight off disk drew the
@@ -94,25 +100,18 @@ class WalletCodeActivity : Activity() {
         val payload = try {
             store.cipher().open(code.assetId, header, stored)
         } catch (t: Throwable) {
-            caption.text = "cannot decrypt ${file.name}: $t"
+            caption.text = getString(R.string.code_cannot_decrypt, file.name, t.toString())
             return
         }
         val shown = CodeReader.assetImage(payload, panel, code.presentation)
         image.setImageBitmap(bitmapOf(shown))
-        caption.text = buildString {
-            append(code.symbology).append("  ").append(code.orientation)
-            append("  ").append(code.moduleSize).append(" px/module")
-            append("  qz ").append(code.quietZone)
-            append("  ").append(code.codeWidthPx).append("x").append(code.codeHeightPx).append(" px")
-            append('\n')
-            append(if (code.verified) "verified: decoded back out of the stored asset"
-                   else "NOT VERIFIED -- do not trust this code")
-            append('\n')
-            append(if (code.presentation == WalletFormat.PRESENTATION_LANDSCAPE)
-                       "on the device: turn it sideways"
-                   else "on the device: hold it as usual")
-            append("   asset ").append(code.assetId)
-        }
+        caption.text = getString(R.string.code_caption,
+            code.symbology, code.orientation, code.moduleSize, code.quietZone,
+            code.codeWidthPx, code.codeHeightPx,
+            getString(if (code.verified) R.string.code_verified else R.string.code_unverified),
+            getString(if (code.presentation == WalletFormat.PRESENTATION_LANDSCAPE)
+                R.string.code_sideways else R.string.code_usual),
+            code.assetId)
         caption.gravity = Gravity.START
     }
 
@@ -124,7 +123,7 @@ class WalletCodeActivity : Activity() {
     private fun bitmapOf(img: MonoImage): Bitmap {
         val px = IntArray(img.width * img.height)
         for (i in px.indices) {
-            px[i] = if (img.pixels[i].toInt() == 0) Color.BLACK else Color.WHITE
+            px[i] = if (img.pixels[i].toInt() == 0) PIXEL_BLACK else PIXEL_WHITE
         }
         return Bitmap.createBitmap(px, img.width, img.height, Bitmap.Config.RGB_565)
     }
