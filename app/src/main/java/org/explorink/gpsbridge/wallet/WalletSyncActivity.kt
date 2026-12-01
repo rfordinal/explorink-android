@@ -175,12 +175,10 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
             startWith(controller.wifiTransport(host), "wifi host=$host")
             return
         }
-        // Credited to the board the phone is bound to, so the next Bluetooth sync
-        // does not send these assets again; WIFI:<host> only when no board is known
-        // (WalletSyncQueue.wifiBoard, T-2124 app review, 2). Assets only: the list
+        // Credited to WIFI:<host>, never a board: nothing says which board's
+        // network this is (WalletSyncQueue.wifiBoard). Assets only: the list
         // cannot go over /upload, so the rider is told it still needs Bluetooth.
-        val board = WalletSyncQueue.wifiBoard(bridge?.connectedDeviceAddress(),
-            pairings.devices().keys, host)
+        val board = WalletSyncQueue.wifiBoard(host)
         controller.rebuildPlan(board, session = true, assetsOnly = true) {
             // Same guard as the BLE path: the screen may be gone by the time the
             // plan is built (T-2124 app review, 6).

@@ -475,22 +475,19 @@ class WalletSyncQueue(
         private val MISSING = Regex("missing [0-9a-f]{16}")
 
         /**
-         * The ledger key for a Wi-Fi run to [host]: the board the phone is bound to,
-         * in the order [WalletPanelChoice.boardPanel] uses -- the connected board,
-         * else the one paired board -- as an uppercase BLE address, the key the BLE
-         * path and `BoardPanels` use. Only when neither is known, `WIFI:<host>`.
+         * The ledger key for a Wi-Fi run to [host]: `WIFI:<host>`, never a board.
          *
-         * Keyed by host alone, the assets a Wi-Fi run confirmed were credited to no
-         * board the BLE path ever reads, so the next Bluetooth sync sent them all
-         * again (T-2124 app review, 2). The cost: a host that is not the bound board
-         * credits the wrong ledger. The panel check before the run reads the same
-         * board, and the device's root check on the next Bluetooth sync is the floor.
+         * Every board answers on the same default host, and `/api/status` names no
+         * Bluetooth address, so nothing tells the phone which board's access point
+         * it is on. Crediting the connected or the one paired board (round 1 of the
+         * T-2124 app review) credited board A for assets sent to board B whenever
+         * the phone sat on B's network, and A then listed documents whose pages it
+         * never got: the device's root check covers list pages and chunks, not
+         * assets (round 2, 2). The cost of the safe key: the next Bluetooth sync to
+         * that board sends those assets again. A board identity in `/api/status`
+         * would let the run credit the right ledger; that is an open item.
          */
-        fun wifiBoard(connectedAddress: String?, pairedAddresses: Collection<String>,
-                      host: String): String {
-            val bound = connectedAddress ?: pairedAddresses.singleOrNull()
-            return bound?.let { WalletLocalState.boardKey(it) } ?: (WIFI_BOARD_PREFIX + host)
-        }
+        fun wifiBoard(host: String): String = WIFI_BOARD_PREFIX + host
 
         /** Ledger key prefix of a Wi-Fi run that knows no board. */
         const val WIFI_BOARD_PREFIX = "WIFI:"

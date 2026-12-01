@@ -321,8 +321,28 @@ class WalletV3SyncTest {
             .associate { it.path to it.readBytes() }
         assertEquals(before.keys, after.keys)
         for ((path, bytes) in before) assertTrue(path, bytes.contentEquals(after.getValue(path)))
-        assertFalse(stagedDir.exists())
+        assertTrue(stagedDir.listFiles().isNullOrEmpty())
         assertEquals(old, store.load().items.single())
+    }
+
+    @Test
+    fun two_imports_at_once_stage_apart() {
+        // A rotation or a share intent runs a second import beside the first; a
+        // shared staging directory let the second wipe the first's files.
+        val store = SyncFixtures.store()
+        val first = store.stagingSink()
+        val a = store.pipeline().buildItem(WalletFormat.itemIdFor("A", listOf("a.png")),
+            "A", "2026-08-19T00:00:00Z", 0,
+            listOf(WalletPipeline.PageSource(SyncFixtures.page(), "a.png")), first, paper = "a5")
+        val second = store.stagingSink()
+        val b = store.pipeline().buildItem(WalletFormat.itemIdFor("B", listOf("b.png")),
+            "B", "2026-08-19T00:00:00Z", 0,
+            listOf(WalletPipeline.PageSource(SyncFixtures.page(), "b.png")), second, paper = "a5")
+        store.addItem(a, listOf("a.png"), staged = first)
+        store.addItem(b, listOf("b.png"), staged = second)
+        val wallet = store.load()
+        assertEquals(2, wallet.items.size)
+        for (id in wallet.assetIds()) assertTrue(id, store.assetFile(id, "dat").isFile)
     }
 
     @Test
@@ -335,7 +355,7 @@ class WalletV3SyncTest {
         store.addItem(item, listOf("d.png"), staged = staged)
         val wallet = store.load()
         for (id in wallet.assetIds()) assertTrue(id, store.assetFile(id, "dat").isFile)
-        assertFalse(File(store.root, "staging").exists())
+        assertTrue(File(store.root, "staging").listFiles().isNullOrEmpty())
         assertTrue(WalletSyncPlan.build(wallet, store.treeDir).isNotEmpty())
     }
 

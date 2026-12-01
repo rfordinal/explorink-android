@@ -134,8 +134,17 @@ class WalletSyncEngine(
     private var generation = 0
 
     fun setQueue(q: WalletSyncQueue) {
+        // Mid-run, the new queue inherits what the run needs: the transport's
+        // "assets only", and a root resend still owed this session (a "Queue all"
+        // swaps the queue under a running engine). Between runs the caller's plan
+        // decides both: a stopped Wi-Fi transport stays installed here, and copying
+        // its "assets only" onto a Bluetooth plan made that plan read "nothing
+        // pending" (T-2124 app review round 2, 1 and 5).
+        if (running) {
+            transport?.let { q.assetsOnly = !it.carriesList }
+            if (queue.rootResendPending) q.resendRoot()
+        }
         queue = q
-        transport?.let { q.assetsOnly = !it.carriesList }
         // A new plan may be a different wallet: an acceptance of the old conflict is
         // not consent to this one.
         conflictAccepted = false

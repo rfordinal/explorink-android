@@ -189,13 +189,18 @@ class WalletStore(
      * document's assets, and the old manifest still pointed at them (T-2124 app
      * review, 1). Staged, a refusal leaves every file in the tree untouched.
      *
-     * One staging directory per store, cleared on each call: imports are one at a
-     * time, and whatever an earlier killed import left there is garbage.
+     * One directory per import, `staging/<uuid>`. Two imports can run at once (a
+     * rotation or a share intent starts a second Activity, and its own `busy` flag
+     * knows nothing of the first), and a shared directory let the second wipe the
+     * first's files mid-commit (T-2124 app review round 2, 3). A directory an
+     * earlier killed import left behind is swept once it is an hour old: no live
+     * import takes that long, and a younger one may still be running.
      */
     fun stagingSink(): StagingAssetSink {
-        val dir = File(root, "staging")
-        dir.deleteRecursively()
-        return StagingAssetSink(dir)
+        val parent = File(root, "staging")
+        val cutoff = System.currentTimeMillis() - STALE_STAGING_MS
+        parent.listFiles()?.forEach { if (it.lastModified() < cutoff) it.deleteRecursively() }
+        return StagingAssetSink(File(parent, java.util.UUID.randomUUID().toString()))
     }
 
     /** A pipeline configured for this store: the right panel and the right cipher. */
@@ -239,7 +244,9 @@ class WalletStore(
          * caller that wrote through [sink]).
          */
         staged: StagingAssetSink? = null,
-    ): Wallet {
+    ): Wallet = synchronized(WRITE_LOCK) {
+        // Load, change, write: two imports interleaved here lost one document
+        // (the second write was built from a load before the first wrote).
         val current = load()
         val items = ArrayList(current.items)
         val at = items.indexOfFirst { it.id == item.id }
@@ -254,6 +261,10 @@ class WalletStore(
             // Checked before any staged asset reaches the tree, so a refusal leaves
             // the document it would replace byte-identical (T-2124 app review, 1).
             files = WalletV3.split(next)
+            // From here until write() the tree holds the new bytes under the old
+            // manifest. A kill in that window shows the re-imported document's new
+            // pages under its old entry until the next import or garbage pass;
+            // nothing is lost and no other document is touched (round 2, 4).
             staged?.commitInto(treeDir)
         } catch (e: WalletV3.TooBig) {
             // Assets written straight into the tree by a caller that did not stage
@@ -549,6 +560,12 @@ class WalletStore(
     }
 
     companion object {
+        /** One per process: every store over the same files shares it. */
+        private val WRITE_LOCK = Any()
+
+        /** A staging directory older than this belongs to no live import. */
+        private const val STALE_STAGING_MS = 60L * 60 * 1000
+
         /**
          * Atomic write: a `.part` file, flushed to the platter, then renamed over
          * the target. A kill in the middle leaves either the old file or the new
@@ -626,6 +643,8 @@ class StagingAssetSink(private val dir: File) : AssetSink {
     }
 
     private fun move(from: File, to: File) {
+        // A staged file that is not there must not cost the tree's copy.
+        if (!from.isFile) throw java.io.IOException("staged file gone: $from")
         if (from.renameTo(to)) return
         to.delete()
         if (!from.renameTo(to)) throw java.io.IOException("cannot move $from to $to")

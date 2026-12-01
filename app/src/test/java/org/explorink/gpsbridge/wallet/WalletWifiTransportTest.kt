@@ -307,11 +307,13 @@ class WalletWifiTransportTest {
      * earlier is not forgotten (T-2124 app review, 2).
      */
     @Test
-    fun a_wifi_run_credits_the_bound_board() {
+    fun a_wifi_run_credits_the_host_and_no_board() {
+        // The phone may sit on board B's network while bound to board A; crediting
+        // A left A listing documents whose pages it never received.
         val store = SyncFixtures.store()
         val item = SyncFixtures.addItem(store, "Passport")
-        val board = WalletSyncQueue.wifiBoard(SyncFixtures.BOARD.lowercase(), emptyList(), "192.168.4.1")
-        assertEquals(SyncFixtures.BOARD, board)
+        val board = WalletSyncQueue.wifiBoard("192.168.4.1")
+        assertEquals("WIFI:192.168.4.1", board)
         val q = store.syncQueue(board)
         q.requestFullQuality(item.id)
         val engine = WalletSyncEngine(SyncFixtures.bytesOf(store),
@@ -320,24 +322,20 @@ class WalletWifiTransportTest {
         engine.useTransport(transport)
         engine.start()
 
-        assertEquals(SyncFixtures.BOARD, store.loadState().lastBoard)
         val ble = SyncFixtures.queue(store, full = true, board = SyncFixtures.BOARD)
         ble.queueAll()
-        assertTrue(ble.pending().isNotEmpty())
-        assertTrue(ble.pending().all { it.isManifest })
-        assertTrue(store.loadState().boards.keys.none { it.startsWith("WIFI:") })
-    }
+        assertTrue(ble.pending().any { !it.isManifest })
 
-    @Test
-    fun the_wifi_ledger_key_falls_back_to_the_host_only_when_no_board_is_known() {
-        assertEquals("AA:BB:CC:DD:EE:02",
-            WalletSyncQueue.wifiBoard(null, listOf("aa:bb:cc:dd:ee:02"), "h"))
-        assertEquals("AA:BB:CC:DD:EE:01",
-            WalletSyncQueue.wifiBoard("aa:bb:cc:dd:ee:01", listOf("aa:bb:cc:dd:ee:02"), "h"))
-        // Two paired boards and none connected: which one is a guess, so none.
-        assertEquals("WIFI:h", WalletSyncQueue.wifiBoard(null,
-            listOf("AA:BB:CC:DD:EE:01", "AA:BB:CC:DD:EE:02"), "h"))
-        assertEquals("WIFI:h", WalletSyncQueue.wifiBoard(null, emptyList(), "h"))
+        // Bluetooth on the same screen next: the Wi-Fi transport is still
+        // installed in the stopped engine, and must not turn the Bluetooth plan
+        // into "assets only" (round 2, 1) -- that plan then read "nothing pending".
+        assertFalse(engine.running)
+        val next = store.syncQueue(SyncFixtures.BOARD)
+        next.resendRoot()
+        next.assetsOnly = false
+        engine.setQueue(next)
+        assertFalse(engine.queue.assetsOnly)
+        assertTrue(engine.queue.pending().any { it.isRoot })
     }
 
     @Test
