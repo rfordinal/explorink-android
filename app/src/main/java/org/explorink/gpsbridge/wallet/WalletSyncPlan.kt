@@ -166,8 +166,11 @@ object WalletSyncPlan {
                     // outranks the whole-page 2bpp copy.
                     // Only at FIT: the plane set is one screen, and the device draws it
                     // only where it is the same picture as the page image. At DETAIL
-                    // and 1:1 it would be 190 kB a level nothing opens (T-196).
-                    if (levelName == "fit") {
+                    // and 1:1 it would be 190 kB a level nothing opens (T-196). And
+                    // only for a document shown in grey: in FIT it also holds up
+                    // "usable on device" for a picture the device will not draw
+                    // (review, 2026-12-01).
+                    if (levelName == "fit" && item.grey) {
                         level.greyPlanes?.let {
                             out.add(asset(item, page, itemIndex, pageIndex, cls, it.assetId,
                                 treeDir, rank = -2))

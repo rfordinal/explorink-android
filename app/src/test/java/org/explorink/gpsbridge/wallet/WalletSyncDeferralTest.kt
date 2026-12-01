@@ -219,13 +219,14 @@ class WalletSyncDeferralTest {
     }
 
     @Test
-    fun a_grey_document_shown_in_black_and_white_plans_no_zoom_grey() {
+    fun a_grey_document_shown_in_black_and_white_plans_no_grey_at_all() {
         // The device draws no grey for it, so the 2bpp pages would be "full quality"
         // nothing opens (review, 2026-12-01).
         val (store, item) = greyItem()
         val levels = store.load().items.first { it.id == item.id }.pages.first().levels
-        val greyIds = listOf("detail", "one_to_one").mapNotNull { levels.getValue(it).greyPageImage?.assetId }
-        assertEquals(2, greyIds.size)
+        val greyIds = listOf("detail", "one_to_one").mapNotNull { levels.getValue(it).greyPageImage?.assetId } +
+            listOfNotNull(levels.getValue("fit").greyPlanes?.assetId)
+        assertEquals(3, greyIds.size)
         store.setGrey(item.id, false)
         assertFalse(store.load().items.first { it.id == item.id }.grey)
         val planned = SyncFixtures.queue(store).plan.map { it.key }.toSet()
