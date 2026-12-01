@@ -17,7 +17,7 @@ import java.io.File
 /**
  * Priority classes, in send order. An item must become *usable* -- listed,
  * titled, code scannable, page readable at FIT -- long before it is complete,
- * which is what these five buy (brief section 26).
+ * which is what the classes below buy, in this order (brief section 26).
  */
 enum class SyncClass(val label: String) {
     /** `manifest.json`. Without it the device does not know the item exists. */
@@ -36,7 +36,17 @@ enum class SyncClass(val label: String) {
     /** The DETAIL level, 2x2 screens a page. */
     DETAIL("detail"),
 
-    /** The 1:1 level, up to 4x4 screens a page. The bulk, and the least urgent. */
+    /**
+     * The whole-page 2bpp grey (`greyPageImage`, assetType 6) of the DETAIL level:
+     * what keeps a photo grey once the rider zooms in and pans, which the one-screen
+     * plane set cannot (T-196). Deferred -- sent when the rider asks for full
+     * quality -- because a 2bpp page is twice its 1bpp page. Ahead of ONE_TO_ONE:
+     * about 100 kB that makes the first zoom grey, before megabytes of 1:1. The
+     * 1:1 level's own 2bpp rides in ONE_TO_ONE, after that level's tiles.
+     */
+    GREY_ZOOM("grey zoom"),
+
+    /** The 1:1 level, up to 4x4 screens a page, and its 2bpp grey. The bulk, and the least urgent. */
     ONE_TO_ONE("1:1"),
 
     /**
@@ -45,6 +55,10 @@ enum class SyncClass(val label: String) {
      * be presented as trusted, so it may not be what makes a document look ready.
      */
     UNVERIFIED_CODE("unverified code"),
+    ;
+
+    /** Held on the phone until the rider asks for full quality (`WalletSyncQueue.full`). */
+    val deferred: Boolean get() = this == ONE_TO_ONE || this == GREY_ZOOM
 }
 
 /**
@@ -87,6 +101,13 @@ object WalletSyncPlan {
 
     /** Where the wallet tree lives on the card, relative to `/explorink`. */
     const val CARD_DIR = "wallet"
+
+    /**
+     * Rank of a 1:1 page's 2bpp grey inside ONE_TO_ONE: after every tile of the
+     * level (a tile ranks distance * 1000 + index, under 10,000 on a 4x4 grid) and
+     * below the 900,000 that would spill into the next page's order field.
+     */
+    private const val ZOOM_GREY_AFTER_TILES = 800_000L
 
     /**
      * Every file of [wallet], ordered by [SyncClass] then by [SyncAsset.order].
@@ -143,21 +164,39 @@ object WalletSyncPlan {
                     }
                     // Grey: the plane set is the screen the viewer opens at, so it
                     // outranks the whole-page 2bpp copy.
-                    level.greyPlanes?.let {
-                        out.add(asset(item, page, itemIndex, pageIndex, cls, it.assetId,
-                            treeDir, rank = -2))
+                    // Only at FIT: the plane set is one screen, and the device draws it
+                    // only where it is the same picture as the page image. At DETAIL
+                    // and 1:1 it would be 190 kB a level nothing opens (T-196). And
+                    // only for a document shown in grey: in FIT it also holds up
+                    // "usable on device" for a picture the device will not draw
+                    // (review, 2026-12-01).
+                    if (levelName == "fit" && item.grey) {
+                        level.greyPlanes?.let {
+                            out.add(asset(item, page, itemIndex, pageIndex, cls, it.assetId,
+                                treeDir, rank = -2))
+                        }
                     }
-                    // The 2bpp grey form (`greyPageImage`, assetType 6) is **not sent**
-                    // and that is not an omission: the device draws grey from the baked
-                    // plane set, and its parser reads this one only so a host preview can
-                    // render a four-level PNG through the same code
-                    // (firmware `WalletManifestParser.h:76`). On a grey A4 document the
-                    // three of them are 1.6 MB of 2.8 MB, so shipping them spent 57 % of
-                    // a transfer on bytes nothing on the device would ever open. It stays
-                    // on the phone for a second renderer; the manifest still lists it, and
-                    // a listed asset the device never opens costs nothing.
-                    //
-                    // Measured 2026-08-19: a photo took half an hour over BLE.
+                    // The 2bpp grey form (`greyPageImage`, assetType 6): the device
+                    // windows it like the 1bpp page image, so it is what keeps a photo
+                    // grey at DETAIL and 1:1, where the one-screen plane set cannot pan
+                    // (T-196, firmware docs/wallet-viewer.md). Not at FIT: there the
+                    // plane set is the same picture and the device prefers it.
+                    // Only for a document shown in grey: the device draws no grey for
+                    // one the rider switched to black and white, so these would be
+                    // megabytes of "full quality" nothing opens (review, 2026-12-01).
+                    // Deferred, because on a grey A4 these were 1.6 MB of 2.8 MB and a
+                    // photo once took half an hour over BLE (2026-08-19). DETAIL's goes
+                    // in GREY_ZOOM, ahead of every 1:1 tile; 1:1's goes in ONE_TO_ONE
+                    // after that level's own tiles and page image, because the device
+                    // skips a level with no 1bpp page image, so its grey alone would
+                    // be bytes on the card nothing can show yet.
+                    if (levelName != "fit" && item.grey) {
+                        level.greyPageImage?.let {
+                            val zoomCls = if (levelName == "detail") SyncClass.GREY_ZOOM else SyncClass.ONE_TO_ONE
+                            out.add(asset(item, page, itemIndex, pageIndex, zoomCls, it.assetId,
+                                treeDir, rank = if (zoomCls == SyncClass.GREY_ZOOM) 0L else ZOOM_GREY_AFTER_TILES))
+                        }
+                    }
                 }
                 for ((codeIndex, code) in page.codes.withIndex()) {
                     val cls = if (code.verified) SyncClass.CODE else SyncClass.UNVERIFIED_CODE

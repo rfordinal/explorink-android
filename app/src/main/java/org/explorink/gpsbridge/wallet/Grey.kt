@@ -8,8 +8,10 @@ package org.explorink.gpsbridge.wallet
  * The panel does **4 grey levels, not 1 bit**
  * (`firmware/explorink/docs/eink-grayscale.md:3`), and grey is a **per-document**
  * property decided on the glass 2026-08-18 (`docs/wallet-plan.md` 7k): a scan or a
- * photo earns the tone, a page of text the rider pans around does not, because a
- * grey frame costs 2,604 ms and a baked plane set cannot pan at all.
+ * photo earns the tone, a page of text the rider pans around does not, because
+ * every grey frame costs about 2 s more than 1bpp: 3.8-4.1 s against 1.8-2.0 s
+ * per frame on board A (T5 S3 Pro), FIT, DETAIL and 1:1 pans, 2026-12-01. Grey
+ * pans since T-196 through the 2bpp page; the baked plane set itself never does.
  *
  * Level numbering, read off the firmware's own 2bpp consumer
  * (`lib/Epub/Epub/converters/DirectPixelWriter.h:147-165`, and the same numbering

@@ -283,7 +283,8 @@ data class WalletItem(
      * Four-level grey for THIS document (`docs/wallet-plan.md` 7k, decided on the
      * panel 2026-08-18). Not a card-wide mode and not a build flag: a scan or a
      * photo earns the tone, a page of text the rider pans around does not, because
-     * a grey frame costs 2,604 ms and cannot pan at all.
+     * every grey frame costs about 2 s more than 1bpp (3.8-4.1 s against 1.8-2.0 s,
+     * board A, 2026-12-01; `Grey.kt` has the detail).
      *
      * A grey document carries `greyPageImage` and `greyPlanes` per level beside the
      * 1bpp assets; nothing is removed, so the device can still draw it 1bpp.

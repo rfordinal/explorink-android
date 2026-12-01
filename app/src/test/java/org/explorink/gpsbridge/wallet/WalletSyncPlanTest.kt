@@ -178,11 +178,11 @@ class WalletSyncPlanTest {
         // FIT phase.
         assertEquals(SyncClass.FIT, plan.first { it.key == planes }.cls)
 
-        // The 2bpp copy is **not planned at all**. The device draws grey from the
-        // planes and reads this form only so a host preview can render a PNG through
-        // the same parser (firmware WalletManifestParser.h:76), so sending it spent
-        // 1.6 MB of a 2.8 MB document on bytes nothing on the device opens.
-        assertTrue("the 2bpp grey copy must not be planned",
+        // FIT's 2bpp copy is **not planned**. At FIT the device draws grey from the
+        // planes, which are the same picture; the 2bpp form is drawn only at DETAIL
+        // and 1:1, where it is planned as deferred full quality (T-196,
+        // WalletSyncDeferralTest).
+        assertTrue("the FIT 2bpp grey copy must not be planned",
             plan.none { it.key == greyPage })
         // It is still on the phone: not planning it is a transfer decision, not a
         // deletion.

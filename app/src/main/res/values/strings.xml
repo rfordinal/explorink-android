@@ -15,7 +15,7 @@
     <string name="wallet_no_picker">no picker on this device</string>
     <string name="wallet_import_running">an import is already running</string>
     <string name="wallet_default_title">Document</string>
-    <string name="wallet_grey_box">grey (scan or photo): richer tone, +635 ms an entry, cannot pan</string>
+    <string name="wallet_grey_box">grey (scan or photo): richer tone, about 2 s slower a page</string>
     <string name="wallet_photo_box">photograph: smooth tones by dithering (implies grey; a scan does not want it)</string>
     <string name="wallet_import_one">Import 1 page</string>
     <string name="wallet_import_many">Import %1$s pages</string>
@@ -78,10 +78,16 @@
     <string name="item_status_done">On the device, complete.</string>
     <string name="item_status_error">Part of it did not reach the device. Send it again to retry.</string>
     <string name="item_status_error_usable">Readable on the device, but part of it did not arrive. Send it again to retry.</string>
-    <string name="item_status_full_held">Full resolution stays on this phone until you ask for it.</string>
+    <string name="item_status_full_held">Full resolution is still on this phone, so the device cannot zoom in all the way. Send it below.</string>
+    <string name="item_status_full_held_grey">Grey for zooming in, and full resolution, are still on this phone: zoomed in, the device shows this photo in black and white. Send them below.</string>
     <string name="item_status_index_pending">The wallet\'s list on the device still has to be updated.</string>
     <string name="sync_pending_failed">%1$s to send, %2$s part(s) did not arrive</string>
     <string name="sync_everything_sent">Everything queued is on the device</string>
+    <!-- T-2123: said instead of the line above when full resolution stayed here. -->
+    <plurals name="sync_sent_full_held">
+        <item quantity="one">Sent. Full quality of %1$d document is still on this phone (%2$s). Send it from the document.</item>
+        <item quantity="other">Sent. Full quality of %1$d documents is still on this phone (%2$s). Send it from each document.</item>
+    </plurals>
     <string name="sync_send_label">Send</string>
     <string name="wallet_delete_title">Delete %1$s?</string>
     <string name="wallet_delete_yes">Delete</string>
@@ -97,10 +103,10 @@
     <string name="item_rename_message">Shown on the device\'s list. Up to %1$s bytes; longer names are cut.</string>
     <string name="item_rename_not_renamed">not renamed: blank, or the same name</string>
     <string name="item_rename_cut">cut to fit: %1$s</string>
-    <string name="item_full_asked_pending">Full resolution: %1$s still to send</string>
-    <string name="item_full_asked">Full resolution is on the device</string>
-    <string name="item_full_already">Full resolution is on the device</string>
-    <string name="item_full_send">Also send full resolution (+%1$s)</string>
+    <string name="item_full_asked_pending">Full quality queued, %1$s to send</string>
+    <string name="item_full_asked">Full quality is on the device</string>
+    <string name="item_full_already">Full quality is on the device</string>
+    <string name="item_full_send">Send full quality (+%1$s)</string>
     <string name="item_grey_not_built">Grey not available: import again with grey ticked</string>
     <string name="item_grey_on">Show in black and white</string>
     <string name="item_grey_off">Show in grey</string>
