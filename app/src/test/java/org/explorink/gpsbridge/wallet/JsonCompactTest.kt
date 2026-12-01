@@ -30,7 +30,7 @@ class JsonCompactTest {
         MessageDigest.getInstance("SHA-256").digest(bytes).copyOf(8)
             .joinToString("") { "%02x".format(it) }
 
-    private val names = listOf("index.json", "25bd55a5501f336a.json", "657edeeff36dfe2f.json")
+    private val names = listOf("index.json", "l/25bd55a5501f336a.json", "m/657edeeff36dfe2f.json")
 
     @Test
     fun round_trip_is_byte_identical_to_walletgen() {
@@ -44,7 +44,7 @@ class JsonCompactTest {
     @Test
     fun file_names_are_the_hash_of_these_exact_bytes() {
         for (name in names.filter { it != "index.json" }) {
-            assertEquals(name, name.removeSuffix(".json"), idOf(resource(name)))
+            assertEquals(name, name.substringAfter('/').removeSuffix(".json"), idOf(resource(name)))
         }
     }
 
