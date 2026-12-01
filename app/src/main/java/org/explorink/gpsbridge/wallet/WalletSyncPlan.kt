@@ -17,7 +17,7 @@ import java.io.File
 /**
  * Priority classes, in send order. An item must become *usable* -- listed,
  * titled, code scannable, page readable at FIT -- long before it is complete,
- * which is what these five buy (brief section 26).
+ * which is what the classes below buy, in this order (brief section 26).
  */
 enum class SyncClass(val label: String) {
     /** `manifest.json`. Without it the device does not know the item exists. */

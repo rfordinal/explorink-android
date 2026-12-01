@@ -183,7 +183,10 @@ class WalletSyncDeferralTest {
 
     @Test
     fun zoom_grey_is_planned_deferred_and_sent_with_full_quality() {
-        val (store, item) = greyItem()
+        // With tiles, on A4: a 4x4 1:1 grid, so "after every 1:1 tile" is checked
+        // against tiles ranked up to about 6,000 and not only against the page image.
+        val store = SyncFixtures.store()
+        val item = SyncFixtures.addItem(store, "Photo", grey = true, paper = "a4", tiles = true)
         val levels = store.load().items.first { it.id == item.id }.pages.first().levels
         val detailGrey = levels.getValue("detail").greyPageImage!!.assetId
         val fullGrey = levels.getValue("one_to_one").greyPageImage!!.assetId
@@ -197,7 +200,7 @@ class WalletSyncDeferralTest {
         val order = q.plan.map { it.key }
         val oneToOne = levels.getValue("one_to_one")
         val fullOneBpp = oneToOne.assets.map { it.assetId } + listOfNotNull(oneToOne.pageImage?.assetId)
-        assertTrue(fullOneBpp.isNotEmpty())
+        assertEquals(16, oneToOne.assets.size)
         assertTrue("DETAIL grey before any 1:1 asset",
             fullOneBpp.all { order.indexOf(detailGrey) < order.indexOf(it) })
         assertTrue("1:1 grey after every 1:1 tile and its page image",
@@ -224,6 +227,7 @@ class WalletSyncDeferralTest {
         val greyIds = listOf("detail", "one_to_one").mapNotNull { levels.getValue(it).greyPageImage?.assetId }
         assertEquals(2, greyIds.size)
         store.setGrey(item.id, false)
+        assertFalse(store.load().items.first { it.id == item.id }.grey)
         val planned = SyncFixtures.queue(store).plan.map { it.key }.toSet()
         assertTrue(greyIds.none { it in planned })
     }
