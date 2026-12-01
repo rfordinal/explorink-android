@@ -184,17 +184,48 @@ class WalletSyncDeferralTest {
     @Test
     fun zoom_grey_is_planned_deferred_and_sent_with_full_quality() {
         val (store, item) = greyItem()
+        val levels = store.load().items.first { it.id == item.id }.pages.first().levels
+        val detailGrey = levels.getValue("detail").greyPageImage!!.assetId
+        val fullGrey = levels.getValue("one_to_one").greyPageImage!!.assetId
         val q = SyncFixtures.queue(store)
-        val zoomGrey = q.plan.filter { it.itemId == item.id && it.cls == SyncClass.GREY_ZOOM }
-        // DETAIL and 1:1 each carry one whole-page 2bpp asset; FIT does not -- its
-        // plane set is the same picture and the device prefers it (T-196).
-        assertEquals(2, zoomGrey.size)
+        val byKey = q.plan.filter { it.itemId == item.id }.associateBy { it.key }
+        // DETAIL's 2bpp rides in GREY_ZOOM, ahead of every 1:1 asset; 1:1's rides in
+        // ONE_TO_ONE after that level's tiles and page image -- the device skips a
+        // level with no 1bpp page image, so its grey alone could not be shown.
+        assertEquals(SyncClass.GREY_ZOOM, byKey.getValue(detailGrey).cls)
+        assertEquals(SyncClass.ONE_TO_ONE, byKey.getValue(fullGrey).cls)
+        val order = q.plan.map { it.key }
+        val oneToOne = levels.getValue("one_to_one")
+        val fullOneBpp = oneToOne.assets.map { it.assetId } + listOfNotNull(oneToOne.pageImage?.assetId)
+        assertTrue(fullOneBpp.isNotEmpty())
+        assertTrue("DETAIL grey before any 1:1 asset",
+            fullOneBpp.all { order.indexOf(detailGrey) < order.indexOf(it) })
+        assertTrue("1:1 grey after every 1:1 tile and its page image",
+            fullOneBpp.all { order.indexOf(fullGrey) > order.indexOf(it) })
+
         q.queue(item.id)
-        assertTrue("zoom grey is not pending by default", q.pending().none { it.cls == SyncClass.GREY_ZOOM })
-        assertTrue("and it is counted as held on the phone",
-            q.heldOnPhone().getValue(item.id) >= zoomGrey.sumOf { it.bytes.toLong() })
+        assertTrue("zoom grey is not pending by default",
+            q.pending().none { it.key == detailGrey || it.key == fullGrey })
+        // Counted independently of SyncClass.deferred: the 1:1 level's assets plus
+        // both 2bpp pages, and nothing else.
+        val expectedHeld = (fullOneBpp + detailGrey + fullGrey).sumOf { byKey.getValue(it).bytes.toLong() }
+        assertEquals(expectedHeld, q.heldOnPhone().getValue(item.id))
         q.requestFullQuality(item.id)
-        assertEquals(2, q.pending().count { it.cls == SyncClass.GREY_ZOOM })
+        val pendingKeys = q.pending().map { it.key }
+        assertTrue(detailGrey in pendingKeys && fullGrey in pendingKeys)
+    }
+
+    @Test
+    fun a_grey_document_shown_in_black_and_white_plans_no_zoom_grey() {
+        // The device draws no grey for it, so the 2bpp pages would be "full quality"
+        // nothing opens (review, 2026-12-01).
+        val (store, item) = greyItem()
+        val levels = store.load().items.first { it.id == item.id }.pages.first().levels
+        val greyIds = listOf("detail", "one_to_one").mapNotNull { levels.getValue(it).greyPageImage?.assetId }
+        assertEquals(2, greyIds.size)
+        store.setGrey(item.id, false)
+        val planned = SyncFixtures.queue(store).plan.map { it.key }.toSet()
+        assertTrue(greyIds.none { it in planned })
     }
 
     @Test
@@ -206,9 +237,12 @@ class WalletSyncDeferralTest {
         val levels = wallet.items.first { it.id == item.id }.pages.first().levels
         val planeIds = levels.mapValues { it.value.greyPlanes?.assetId }
         val planned = SyncFixtures.queue(store).plan.map { it.key }.toSet()
+        // The fixture builds planes at every level, so the two refusals below are
+        // real checks rather than a null passing them.
+        assertTrue(planeIds.values.all { it != null })
         assertTrue(planeIds["fit"] in planned)
-        assertTrue(planeIds["detail"] == null || planeIds["detail"] !in planned)
-        assertTrue(planeIds["one_to_one"] == null || planeIds["one_to_one"] !in planned)
+        assertTrue(planeIds["detail"] !in planned)
+        assertTrue(planeIds["one_to_one"] !in planned)
     }
 
     @Test

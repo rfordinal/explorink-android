@@ -36,16 +36,18 @@ enum class SyncClass(val label: String) {
     /** The DETAIL level, 2x2 screens a page. */
     DETAIL("detail"),
 
-    /** The 1:1 level, up to 4x4 screens a page. The bulk, and the least urgent. */
-    ONE_TO_ONE("1:1"),
     /**
-     * The whole-page 2bpp grey (`greyPageImage`, assetType 6) of the DETAIL and 1:1
-     * levels: what keeps a photo grey once the rider zooms in and pans, which the
-     * one-screen plane set cannot (T-196). Deferred with 1:1 -- sent when the rider
-     * asks for full quality -- because it is the bytes that once made a photo take
-     * half an hour over BLE: a 2bpp page is twice its 1bpp page.
+     * The whole-page 2bpp grey (`greyPageImage`, assetType 6) of the DETAIL level:
+     * what keeps a photo grey once the rider zooms in and pans, which the one-screen
+     * plane set cannot (T-196). Deferred -- sent when the rider asks for full
+     * quality -- because a 2bpp page is twice its 1bpp page. Ahead of ONE_TO_ONE:
+     * about 100 kB that makes the first zoom grey, before megabytes of 1:1. The
+     * 1:1 level's own 2bpp rides in ONE_TO_ONE, after that level's tiles.
      */
     GREY_ZOOM("grey zoom"),
+
+    /** The 1:1 level, up to 4x4 screens a page, and its 2bpp grey. The bulk, and the least urgent. */
+    ONE_TO_ONE("1:1"),
 
     /**
      * A code whose stored bytes did **not** decode back. Sent last and never
@@ -99,6 +101,13 @@ object WalletSyncPlan {
 
     /** Where the wallet tree lives on the card, relative to `/explorink`. */
     const val CARD_DIR = "wallet"
+
+    /**
+     * Rank of a 1:1 page's 2bpp grey inside ONE_TO_ONE: after every tile of the
+     * level (a tile ranks distance * 1000 + index, under 10,000 on a 4x4 grid) and
+     * below the 900,000 that would spill into the next page's order field.
+     */
+    private const val ZOOM_GREY_AFTER_TILES = 800_000L
 
     /**
      * Every file of [wallet], ordered by [SyncClass] then by [SyncAsset.order].
@@ -168,13 +177,21 @@ object WalletSyncPlan {
                     // windows it like the 1bpp page image, so it is what keeps a photo
                     // grey at DETAIL and 1:1, where the one-screen plane set cannot pan
                     // (T-196, firmware docs/wallet-viewer.md). Not at FIT: there the
-                    // plane set is the same picture and the device prefers it. Sent in
-                    // its own deferred class, because on a grey A4 these were 1.6 MB of
-                    // 2.8 MB and a photo once took half an hour over BLE (2026-08-19).
-                    if (levelName != "fit") {
+                    // plane set is the same picture and the device prefers it.
+                    // Only for a document shown in grey: the device draws no grey for
+                    // one the rider switched to black and white, so these would be
+                    // megabytes of "full quality" nothing opens (review, 2026-12-01).
+                    // Deferred, because on a grey A4 these were 1.6 MB of 2.8 MB and a
+                    // photo once took half an hour over BLE (2026-08-19). DETAIL's goes
+                    // in GREY_ZOOM, ahead of every 1:1 tile; 1:1's goes in ONE_TO_ONE
+                    // after that level's own tiles and page image, because the device
+                    // skips a level with no 1bpp page image, so its grey alone would
+                    // be bytes on the card nothing can show yet.
+                    if (levelName != "fit" && item.grey) {
                         level.greyPageImage?.let {
-                            out.add(asset(item, page, itemIndex, pageIndex, SyncClass.GREY_ZOOM, it.assetId,
-                                treeDir, rank = WalletFormat.LEVELS.indexOf(levelName).toLong()))
+                            val zoomCls = if (levelName == "detail") SyncClass.GREY_ZOOM else SyncClass.ONE_TO_ONE
+                            out.add(asset(item, page, itemIndex, pageIndex, zoomCls, it.assetId,
+                                treeDir, rank = if (zoomCls == SyncClass.GREY_ZOOM) 0L else ZOOM_GREY_AFTER_TILES))
                         }
                     }
                 }
