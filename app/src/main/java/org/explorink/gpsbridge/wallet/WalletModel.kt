@@ -625,7 +625,10 @@ data class WalletLocalState(
         val key = boardKey(board)
         val all = LinkedHashMap(boards)
         all[key] = ledger
-        return copy(boards = all, lastBoard = key)
+        // A Wi-Fi ledger is no board (WalletSyncQueue.wifiBoard): a screen with no
+        // board connected must not show its plan as the card's state.
+        val last = if (key.startsWith(WalletSyncQueue.WIFI_BOARD_PREFIX)) lastBoard else key
+        return copy(boards = all, lastBoard = last)
     }
 
     /** Every board's ledger with [keep] applied to its keys. */

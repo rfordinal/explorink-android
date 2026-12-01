@@ -322,6 +322,9 @@ class WalletWifiTransportTest {
         engine.useTransport(transport)
         engine.start()
 
+        assertTrue(store.loadState().boards.containsKey("WIFI:192.168.4.1"))
+        // A Wi-Fi ledger never becomes "the board last synced".
+        assertTrue(store.loadState().lastBoard?.startsWith("WIFI:") != true)
         val ble = SyncFixtures.queue(store, full = true, board = SyncFixtures.BOARD)
         ble.queueAll()
         assertTrue(ble.pending().any { !it.isManifest })

@@ -245,8 +245,9 @@ class WalletStore(
          */
         staged: StagingAssetSink? = null,
     ): Wallet = synchronized(WRITE_LOCK) {
-        // Load, change, write: two imports interleaved here lost one document
-        // (the second write was built from a load before the first wrote).
+        // Load, change, write, garbage pass: every mutator holds the one lock.
+        // Two interleaved lost a document, and a delete's garbage pass built
+        // before an import wrote deleted the import's fresh assets.
         val current = load()
         val items = ArrayList(current.items)
         val at = items.indexOfFirst { it.id == item.id }
@@ -290,7 +291,7 @@ class WalletStore(
     }
 
     /** Delete an item, its assets and its state. Bumps `walletVersion`. */
-    fun deleteItem(itemId: String): Wallet {
+    fun deleteItem(itemId: String): Wallet = synchronized(WRITE_LOCK) {
         val current = load()
         val items = current.items.filter { it.id != itemId }
         if (items.size == current.items.size) return current
@@ -316,7 +317,7 @@ class WalletStore(
      * Move an item by [delta] places. Deletion and reordering live on the phone
      * because the device is deliberately read-only (brief section 21).
      */
-    fun moveItem(itemId: String, delta: Int): Wallet {
+    fun moveItem(itemId: String, delta: Int): Wallet = synchronized(WRITE_LOCK) {
         val current = load()
         val items = ArrayList(current.items)
         val at = items.indexOfFirst { it.id == itemId }
@@ -400,7 +401,7 @@ class WalletStore(
      * when it is the name the document already has: a write would bump `walletVersion`
      * and make the card stale for nothing.
      */
-    fun rename(itemId: String, title: String): Wallet {
+    fun rename(itemId: String, title: String): Wallet = synchronized(WRITE_LOCK) {
         val current = load()
         val at = current.items.indexOfFirst { it.id == itemId }
         if (at < 0) return current
@@ -435,7 +436,7 @@ class WalletStore(
         return ""
     }
 
-    fun setGrey(itemId: String, grey: Boolean): Wallet {
+    fun setGrey(itemId: String, grey: Boolean): Wallet = synchronized(WRITE_LOCK) {
         val current = load()
         val at = current.items.indexOfFirst { it.id == itemId }
         if (at < 0) return current
@@ -616,6 +617,9 @@ class StagingAssetSink(private val dir: File) : AssetSink {
 
     override fun write(assetId: String, dat: ByteArray, rle: ByteArray?) {
         inner.write(assetId, dat, rle)
+        // The stale sweep reads this directory's time, and files land in shard
+        // subdirectories, which do not move it: a long import must look alive.
+        dir.setLastModified(System.currentTimeMillis())
         written[assetId] = rle != null
     }
 
