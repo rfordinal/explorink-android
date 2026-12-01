@@ -92,7 +92,7 @@ class WalletSyncQueueTest {
         for (a in q.plan.filter { it.cls == SyncClass.FIT }) q.confirm(a, "fake", 1L)
         assertFalse("no manifest yet", q.statusOf(id).usable)
 
-        q.confirm(q.plan.first { it.isManifest }, "fake", 1L)
+        q.confirm(q.plan.first { it.isRoot }, "fake", 1L)
         assertFalse("no code yet", q.statusOf(id).usable)
 
         for (a in q.plan.filter { it.cls == SyncClass.CODE }) q.confirm(a, "fake", 1L)
@@ -122,7 +122,7 @@ class WalletSyncQueueTest {
         // Manifest and FIT land; the code is UNVERIFIED_CODE, which is not counted
         // towards usable at all. So the item becomes usable without it -- and the
         // code is still sent, last, rather than dropped.
-        q.confirm(q.plan.first { it.isManifest }, "fake", 1L)
+        q.confirm(q.plan.first { it.isRoot }, "fake", 1L)
         for (a in q.plan.filter { it.cls == SyncClass.FIT }) q.confirm(a, "fake", 1L)
         assertTrue(q.statusOf(id).usable)
         assertTrue(q.pending().any { it.cls == SyncClass.UNVERIFIED_CODE })
@@ -132,7 +132,7 @@ class WalletSyncQueueTest {
     fun full_quality_syncing_needs_usable_plus_something_in_flight() {
         val (store, q) = oneItem()
         val id = store.load().items[0].id
-        q.confirm(q.plan.first { it.isManifest }, "fake", 1L)
+        q.confirm(q.plan.first { it.isRoot }, "fake", 1L)
         for (a in q.plan.filter { it.cls == SyncClass.FIT }) q.confirm(a, "fake", 1L)
         assertEquals(SyncState.USABLE_ON_DEVICE, q.statusOf(id).state)
 
@@ -171,7 +171,7 @@ class WalletSyncQueueTest {
     fun a_failure_outranks_usable_but_not_fully_synced() {
         val (store, q) = oneItem()
         val id = store.load().items[0].id
-        q.confirm(q.plan.first { it.isManifest }, "fake", 1L)
+        q.confirm(q.plan.first { it.isRoot }, "fake", 1L)
         for (a in q.plan.filter { it.cls == SyncClass.FIT }) q.confirm(a, "fake", 1L)
         q.fail(q.plan.last().key, "ERR nospace")
 
@@ -200,7 +200,7 @@ class WalletSyncQueueTest {
         q.takeNext()
         seen.add(q.statusOf(id).state)                           // SYNCING
         q.release()
-        q.confirm(q.plan.first { it.isManifest }, "fake", 1L)
+        q.confirm(q.plan.first { it.isRoot }, "fake", 1L)
         for (a in q.plan.filter { it.cls == SyncClass.FIT || it.cls == SyncClass.CODE }) {
             q.confirm(a, "fake", 1L)
         }
@@ -249,9 +249,13 @@ class WalletSyncQueueTest {
         store.addItem(wallet.items[0].copy(title = "Passport (renewed)"),
             store.loadState().sourceNames[item.id] ?: emptyList())
 
+        // The list page with the title, and the root that names it. No chunk -- a
+        // title lives in the list entry -- and no image.
         val delta = SyncFixtures.queue(store)
-        assertEquals(1, delta.pending().size)
-        assertTrue(delta.pending()[0].isManifest)
+        val keys = delta.pending().map { it.key }
+        assertEquals(2, keys.size)
+        assertTrue(keys[0].startsWith(SyncAsset.LIST_PREFIX))
+        assertEquals(SyncAsset.ROOT_KEY, keys[1])
     }
 
     @Test
@@ -264,9 +268,12 @@ class WalletSyncQueueTest {
         for (a in q.plan) q.confirm(a, "wifi", 1L)
         store.saveSyncState(q)
 
+        // Pages are packed in display order, so a reorder renames the chunk too
+        // (WalletV3, "Packing is from scratch"). Still manifest files only.
         store.moveItem(two.id, -1)
         val delta = SyncFixtures.queue(store)
-        assertEquals(listOf(SyncAsset.MANIFEST_KEY), delta.pending().map { it.key })
+        assertTrue(delta.pending().all { it.isManifest })
+        assertEquals(SyncAsset.ROOT_KEY, delta.pending().last().key)
     }
 
     @Test
@@ -282,7 +289,9 @@ class WalletSyncQueueTest {
         // them. Brief section 40 -- a metadata change must not re-upload image data.
         store.setGrey(item.id, false)
         val delta = SyncFixtures.queue(store)
-        assertEquals(listOf(SyncAsset.MANIFEST_KEY), delta.pending().map { it.key })
+        assertTrue(delta.pending().all { it.isManifest })
+        assertTrue(delta.pending().none { it.key.startsWith(SyncAsset.CHUNK_PREFIX) })
+        assertEquals(SyncAsset.ROOT_KEY, delta.pending().last().key)
     }
 
     @Test

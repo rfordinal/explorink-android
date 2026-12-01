@@ -162,6 +162,11 @@ object WalletImporter {
                 "${item.assetCount} assets, ${item.rawBytes} B raw, " +
                 (if (grey) "grey" else "1bpp") + ", tone=${effectiveTone.key}")
             Outcome.Ok(item, wallet, System.currentTimeMillis() - started)
+        } catch (e: WalletV3.TooBig) {
+            // Nothing written: WalletStore refused the edit and took the new assets
+            // back out. Said in the rider's words, not the byte count.
+            Log.w(TAG, "import refused: ${e.message}")
+            Outcome.Failed(context.getString(org.explorink.gpsbridge.R.string.wallet_too_big))
         } catch (t: Throwable) {
             Log.w(TAG, "import failed", t)
             Outcome.Failed(t.message ?: t.javaClass.simpleName)

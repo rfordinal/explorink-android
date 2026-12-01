@@ -24,15 +24,15 @@ import org.explorink.gpsbridge.wallet.WalletParityTest.Companion.text
  *  - **Assets are byte-identical.** AES-256-CTR is deterministic given the key and
  *    the IV, and the IV is derived from the asset id and its version, so the
  *    ciphertext has exactly one correct value. Nothing is left to a random choice.
- *  - **The manifest is not byte-identical, and cannot be.** `manifest.enc` is
+ *  - **The manifest v3 files are not byte-identical, and cannot be.** Each is
  *    AES-256-GCM with a **fresh 12-byte nonce per write** -- required by the format
  *    (`docs/wallet-format.md` section 11) and by GCM itself, which does not survive
  *    a nonce reused under one key. Two correct writers of identical content
  *    therefore produce different bytes on purpose. So the check is: the generator's
- *    container **decrypts to the plaintext we would write**, byte for byte, and the
- *    cleartext part of our own container carries what the format says it does.
- *    Loosening the asset check to match would have been the wrong fix; loosening
- *    the manifest check to a decrypt is what the format actually allows.
+ *    sealed files **decrypt to the plaintext our split produces**, byte for byte,
+ *    under the same names. The device seals these, not the phone (T-2124); the
+ *    phone's own `manifest.enc` at rest is EWM1 under the phone's key and is
+ *    checked for round trip only.
  *  - **No sidecars exist at all.** The fixture records zero `.rle` files.
  */
 class WalletCryptoParityTest {
@@ -45,7 +45,7 @@ class WalletCryptoParityTest {
     @Test
     fun the_fixture_is_actually_an_encrypted_tree() {
         assertTrue(fx.encrypted)
-        assertEquals("manifest.enc", fx.manifestName)
+        assertEquals("index.enc", fx.manifestName)
         assertEquals(0, fx.rleCount())
         assertNotNull("the fixture must carry its test key", fx.keyHex)
         assertEquals(WalletCrypto.KEY_LEN, key.size)
@@ -55,7 +55,7 @@ class WalletCryptoParityTest {
     fun every_encrypted_asset_is_byte_identical() {
         val (_, sink) = fx.build(cipher())
         var checked = 0
-        for (f in fx.files) {
+        for (f in fx.assets) {
             val path = Json.asString(f["path"])
             assertTrue("an encrypted tree writes no sidecar: $path", path.endsWith(".dat"))
             val assetId = path.substringAfterLast('/').substringBeforeLast('.')
@@ -73,38 +73,33 @@ class WalletCryptoParityTest {
     }
 
     @Test
-    fun the_generators_manifest_decrypts_to_the_manifest_we_would_write() {
+    fun the_generators_v3_files_decrypt_to_what_our_split_produces() {
         val (item, _) = fx.build(cipher())
-        val theirs = WalletCrypto.decryptManifest(key, bytes(fx.dir, "manifest.enc"))
-        assertEquals(fx.ourManifest(item), theirs.toString(Charsets.UTF_8))
+        val ours = WalletV3.split(fx.ourWallet(item))
+        assertArrayEquals("root", ours.root, fx.v3Plain("index"))
+        val named = ours.lists.map { "l/${it.first}" to it.second } +
+            ours.chunks.map { "m/${it.first}" to it.second }
+        assertEquals(fx.v3Paths.sorted(), named.map { it.first }.sorted())
+        for ((path, bytes) in named) assertArrayEquals(path, bytes, fx.v3Plain(path))
     }
 
     @Test
-    fun the_generators_container_is_v2_and_says_the_wallet_version_in_the_clear() {
-        val blob = bytes(fx.dir, "manifest.enc")
-        val head = WalletCrypto.readManifestHeader(blob)
-        assertEquals(2, head.version)
-        assertEquals(0, head.flags)
-        assertEquals(WalletCrypto.MANIFEST_HEADER_V2, head.headerLen)
-        // Cleartext, so a locked card can be diffed (`docs/wallet-plan.md` 7g).
-        assertEquals(1, head.walletVersion)
-        val plain = WalletCrypto.decryptManifest(key, blob)
-        assertEquals(head.plaintextLen, plain.size)
+    fun the_generators_root_says_the_wallet_version_in_the_clear() {
+        val blob = bytes(fx.dir, "index.enc")
+        // walletVersion u32 LE at offset 22, readable on a locked card.
+        val v = (blob[22].toInt() and 0xff) or ((blob[23].toInt() and 0xff) shl 8)
+        assertEquals(1, v)
+        assertEquals(0, blob[5].toInt())
     }
 
     @Test
-    fun our_container_round_trips_and_the_generator_can_read_its_shape() {
+    fun our_at_rest_container_round_trips() {
         val (item, _) = fx.build(cipher())
         val plain = fx.ourManifest(item).toByteArray(Charsets.UTF_8)
         val ours = WalletCrypto.encryptManifest(key, plain, 1)
-        val theirs = bytes(fx.dir, "manifest.enc")
-        // Same length, same cleartext header apart from the nonce -- and different
-        // bytes, because the nonce is fresh. All three are the format working.
-        assertEquals(theirs.size, ours.size)
-        assertArrayEquals(theirs.copyOfRange(0, 6), ours.copyOfRange(0, 6))
-        assertArrayEquals(theirs.copyOfRange(18, 26), ours.copyOfRange(18, 26))
-        assertFalse("a fresh nonce must make two writes differ",
-            theirs.contentEquals(ours))
+        val again = WalletCrypto.encryptManifest(key, plain, 1)
+        assertEquals("EWM1", ours.copyOfRange(0, 4).toString(Charsets.US_ASCII))
+        assertFalse("a fresh nonce must make two writes differ", again.contentEquals(ours))
         assertArrayEquals(plain, WalletCrypto.decryptManifest(key, ours))
     }
 

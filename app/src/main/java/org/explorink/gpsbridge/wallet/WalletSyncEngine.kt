@@ -123,6 +123,13 @@ class WalletSyncEngine(
     private var failedThisRun = 0
     private var pass = 1
 
+    /**
+     * `ERR missing` heals this run has done. One is enough: after it every list page
+     * and chunk has been resent and the device said OK to each, so a second
+     * `missing` is a card that loses files, and resending in a loop would hide that.
+     */
+    private var healedThisRun = 0
+
     /** Guards a callback that arrives after a stop or a transport switch. */
     private var generation = 0
 
@@ -182,10 +189,14 @@ class WalletSyncEngine(
         confirmedThisRun = 0
         failedThisRun = 0
         pass = 1
+        healedThisRun = 0
         // A run measures itself. Nothing carries over from the last one: the interval,
         // the screen state and the distance may all be different.
         rate.start()
         queue.clearErrors()
+        // Every session sends the root, so the device's own check of the card runs
+        // every time (WalletSyncQueue.forgetRoot).
+        queue.forgetRoot()
         val totals = queue.totals()
         listener.onSyncStarted(t.name, totals.pendingAssets, totals.pendingBytes)
         pump()
@@ -301,6 +312,21 @@ class WalletSyncEngine(
 
             override fun onFailed(reason: String, retryable: Boolean) {
                 if (gen != generation) return
+                if (a.isRoot && WalletSyncQueue.isMissingRefusal(reason) && healedThisRun == 0) {
+                    // The card lacks a file this board's ledger says it holds. The
+                    // device kept its old list; forget every list page and chunk and
+                    // send them again, then the root, in this same pass -- the queue
+                    // puts them all ahead of the assets (docs/tasks/T-2124.md, "Phone
+                    // sync"). Not counted as a failure: nothing is wrong yet.
+                    healedThisRun++
+                    queue.fail(a.key, reason)
+                    queue.forgetListsAndChunks()
+                    persist(queue)
+                    listener.onAssetFailed(a, reason)
+                    listener.onQueueChanged()
+                    pump()
+                    return
+                }
                 queue.fail(a.key, reason)
                 failedThisRun++
                 persist(queue)

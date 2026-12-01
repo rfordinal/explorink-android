@@ -202,10 +202,10 @@ class WalletActivity : Activity() {
     private fun refreshStates() {
         loadedWallet = null
         Thread({
-            val wallet = store.load()
-            val state = store.loadState()
-            val q = WalletSyncQueue(WalletSyncPlan.build(wallet, store.treeDir),
-                state.confirmed, state.errors, state.queued, state.fullQuality)
+            // The connected board's states, else the last one synced: the ledger is
+            // per board (WalletLocalState.boardFor).
+            val connected = bridge?.connectedDeviceAddress()
+            val q = store.syncQueue(store.loadState().boardFor(connected))
             MainThread.post {
                 queue = q
                 render()

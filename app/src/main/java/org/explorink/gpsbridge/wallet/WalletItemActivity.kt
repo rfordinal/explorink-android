@@ -123,8 +123,7 @@ class WalletItemActivity : Activity() {
                 .setTitle(getString(R.string.wallet_delete_title, item.title))
                 .setMessage(getString(R.string.item_delete_message))
                 .setPositiveButton(R.string.wallet_delete_yes) { _, _ ->
-                    store.deleteItem(item.id)
-                    finish()
+                    if (edited { store.deleteItem(item.id) }) finish()
                 }
                 .setNegativeButton(R.string.wallet_delete_no, null)
                 .show()
@@ -219,7 +218,7 @@ class WalletItemActivity : Activity() {
     }
 
     private fun move(itemId: String, delta: Int) {
-        store.moveItem(itemId, delta)
+        edited { store.moveItem(itemId, delta) }
         loadedWallet = null
         render()
     }
@@ -272,10 +271,8 @@ class WalletItemActivity : Activity() {
      */
     private fun syncStatus(itemId: String): WalletSyncQueue.ItemStatus {
         WalletSyncSession.queue?.let { return it.statusOf(itemId) }
-        val state = store.loadState()
-        val q = WalletSyncQueue(WalletSyncPlan.build(store.load(), store.treeDir),
-            state.confirmed, state.errors, state.queued, state.fullQuality)
-        return q.statusOf(itemId)
+        // No bridge on this screen, so the board last synced (WalletLocalState.boardFor).
+        return store.syncQueue(store.loadState().lastBoard).statusOf(itemId)
     }
 
     /**
@@ -324,8 +321,9 @@ class WalletItemActivity : Activity() {
                 .setPositiveButton(R.string.item_rename_title) { _, _ ->
                     val wanted = input.text.toString()
                     val before = item.title
-                    val after = store.rename(item.id, wanted).items
-                        .firstOrNull { it.id == item.id }?.title
+                    var renamed: Wallet? = null
+                    if (!edited { renamed = store.rename(item.id, wanted) }) return@setPositiveButton
+                    val after = renamed!!.items.firstOrNull { it.id == item.id }?.title
                     loadedWallet = null
                     render()
                     if (after == before) {
@@ -347,9 +345,7 @@ class WalletItemActivity : Activity() {
         val state = store.loadState()
         val asked = item.id in state.fullQuality
         val pending = WalletSyncSession.queue?.deferredBytes(item.id)
-            ?: WalletSyncQueue(WalletSyncPlan.build(store.load(), store.treeDir),
-                state.confirmed, state.errors, state.queued, state.fullQuality)
-                .deferredBytes(item.id)
+            ?: store.syncQueue(state.lastBoard).deferredBytes(item.id)
         btn.text = when {
             asked && pending > 0L -> getString(R.string.item_full_asked_pending, bytes(pending))
             asked -> getString(R.string.item_full_asked)
@@ -365,6 +361,19 @@ class WalletItemActivity : Activity() {
 
     private fun bytes(n: Long): String = WalletBadge.bytes(n)
 
+    /**
+     * Run one wallet edit. False, with the rider told why, when the store refused it
+     * because a page or a list entry would not fit the device's 8 KB list files
+     * ([WalletStore.write]); the tree and the state are as they were.
+     */
+    private fun edited(edit: () -> Unit): Boolean = try {
+        edit()
+        true
+    } catch (e: WalletV3.TooBig) {
+        Toast.makeText(this, R.string.wallet_too_big, Toast.LENGTH_LONG).show()
+        false
+    }
+
     private fun renderGrey(item: WalletItem) {
         val btn = findViewById<Button>(R.id.btnItemGrey)
         val has = store.hasGreyAssets(item)
@@ -375,7 +384,7 @@ class WalletItemActivity : Activity() {
             else -> getString(R.string.item_grey_off)
         }
         btn.setOnClickListener {
-            store.setGrey(item.id, !item.grey)
+            edited { store.setGrey(item.id, !item.grey) }
             render()
         }
     }

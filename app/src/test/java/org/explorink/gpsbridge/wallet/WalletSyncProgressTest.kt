@@ -35,8 +35,9 @@ class WalletSyncProgressTest {
     fun bytes_on_the_wire_move_the_fraction_before_any_confirmation() {
         val (item, q) = queued()
         val a = q.plan.first { it.itemId == item.id }
-        q.takeNext()  // the manifest goes first
-        q.confirm(q.plan.first { it.isManifest }, "test", 1L)
+        // The manifest files go first: confirm them all.
+        q.takeNext()
+        for (m in q.plan.filter { it.isManifest }) q.confirm(m, "test", 1L)
         q.release()
 
         // Take the item's own asset and report half of it sent.

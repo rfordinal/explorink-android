@@ -89,7 +89,7 @@ class WalletStore(
      * seals what arrives and refuses an asset that is already encrypted
      * ([PlainOutbound], T-174).
      */
-    fun plainOutbound(): PlainOutbound = PlainOutbound(cipher(), if (encrypted) requireKey() else null)
+    fun plainOutbound(): PlainOutbound = PlainOutbound(cipher())
 
     private fun requireKey(): ByteArray = keys.loadKey()
         ?: throw IllegalStateException("this wallet is encrypted but its key is gone")
@@ -150,6 +150,28 @@ class WalletStore(
         }
     }
 
+    /**
+     * The sync queue for [board], built from the tree and that board's own ledger.
+     *
+     * One place for every screen that shows states, so none of them reads another
+     * board's confirmations. A wallet whose manifest files cannot be made
+     * ([WalletV3.TooBig] -- only one written by an older build, since [write]
+     * refuses it) gets an empty plan rather than a crash: nothing reads as on the
+     * device, which is the truth, and the sync screen says why.
+     */
+    fun syncQueue(board: String?): WalletSyncQueue {
+        val state = loadState()
+        val key = board?.let { WalletLocalState.boardKey(it) }
+        val ledger = state.ledgerOf(key)
+        val plan = try {
+            WalletSyncPlan.build(load(), treeDir)
+        } catch (e: WalletV3.TooBig) {
+            emptyList()
+        }
+        return WalletSyncQueue(plan, ledger.confirmed, ledger.errors, state.queued,
+            state.fullQuality, key)
+    }
+
     fun assetFile(assetId: String, ext: String): File =
         File(File(treeDir, WalletFormat.shardOf(assetId)), "$assetId.$ext")
 
@@ -200,6 +222,16 @@ class WalletStore(
         val base = if (at >= 0 && items.size == 1) current.copy(items = emptyList()) else current
         if (at >= 0) items[at] = item.copy(sortOrder = at) else items.add(item)
         val next = resequence(base, items, panel)
+        try {
+            write(next)
+        } catch (e: WalletV3.TooBig) {
+            // The pipeline already wrote the new item's assets; nothing references
+            // them now, so they go. A re-import under the same id overwrote the old
+            // document's asset files in place, and those cannot be brought back --
+            // the source pages are not kept.
+            collectGarbage(current)
+            throw e
+        }
         val state = loadState()
         val sources = LinkedHashMap(state.sourceNames)
         if (sourceNames.isNotEmpty()) sources[item.id] = sourceNames
@@ -210,7 +242,6 @@ class WalletStore(
         // That is delta sync (brief section 40) falling out instead of being
         // computed, and it is why there is no per-item state to invalidate.
         writeState(state.copy(sourceNames = sources))
-        write(next)
         collectGarbage(next)
         return next
     }
@@ -230,10 +261,9 @@ class WalletStore(
             Wallet(current.formatVersion, current.walletVersion, current.panelName,
                 listOf(item), panelSpec = current.panelSpec).assetIds().toSet()
         } ?: emptySet()
-        writeState(WalletLocalState(
-            confirmed = state.confirmed.filterKeys { it !in gone },
+        writeState(state.filterLedgers { it !in gone }.copy(
             queued = state.queued - itemId,
-            errors = state.errors.filterKeys { it !in gone },
+            fullQuality = state.fullQuality - itemId,
             sourceNames = state.sourceNames.filterKeys { it != itemId }))
         collectGarbage(next)
         return next
@@ -257,7 +287,6 @@ class WalletStore(
         return next
     }
 
-    /** Persist the queue's ledger. Called after every device confirmation. */
     /** Ask for (or stop asking for) this item's 1:1 level. */
     fun setFullQuality(itemId: String, full: Boolean) {
         val cur = loadState()
@@ -266,13 +295,24 @@ class WalletStore(
             fullQuality = if (full) cur.fullQuality + itemId else cur.fullQuality - itemId))
     }
 
+    /**
+     * Persist the queue's ledger, under the queue's own board. Called after every
+     * device confirmation.
+     *
+     * List pages and chunks the plan no longer has are dropped: their names are
+     * content hashes, so every edit retires some, and a ledger entry for a name
+     * no wallet will ever send again is a leak.
+     */
     fun saveSyncState(queue: WalletSyncQueue) {
         val cur = loadState()
-        writeState(cur.copy(
-            confirmed = LinkedHashMap(queue.confirmed),
+        val live = queue.plan.mapTo(HashSet()) { it.key }
+        fun keep(k: String) = !SyncAsset.isListOrChunkKey(k) || k in live
+        val withIntent = cur.copy(
             queued = LinkedHashSet(queue.queuedItems),
-            fullQuality = LinkedHashSet(queue.fullQualityItems),
-            errors = LinkedHashMap(queue.errors)))
+            fullQuality = LinkedHashSet(queue.fullQualityItems))
+        writeState(withIntent.withLedger(queue.board, BoardLedger(
+            LinkedHashMap(queue.confirmed.filterKeys(::keep)),
+            LinkedHashMap(queue.errors.filterKeys(::keep)))))
     }
 
     fun setQueued(itemId: String, queued: Boolean) {
@@ -398,7 +438,8 @@ class WalletStore(
     }
 
     /**
-     * Write the manifest. Atomic either way.
+     * Write the manifest. Atomic either way. Refused, with nothing written, when the
+     * wallet would not fit the device's manifest v3 files.
      *
      * An encrypted tree keeps **one backup** of the previous good `manifest.enc`
      * (`manifest.bak`, brief section 32's cheap half) and carries **no** cleartext
@@ -408,6 +449,14 @@ class WalletStore(
      * ([WalletManifestConflict]).
      */
     private fun write(wallet: Wallet) {
+        // The device reads its list one file of at most 8 KB at a time, and one
+        // page or one list entry cannot be split across two. So the budget is
+        // enforced here, where content changes, and never first discovered by the
+        // device mid-sync (`docs/tasks/T-2124.md`, "Size budget is enforced where
+        // content changes"). Throws [WalletV3.TooBig] before a byte is written; the
+        // caller tells the rider. Every edit goes through here: import, delete,
+        // reorder, rename, grey.
+        WalletV3.split(wallet)
         treeDir.mkdirs()
         val plain = wallet.toManifestJson().toByteArray(Charsets.UTF_8)
         if (!encrypted) {

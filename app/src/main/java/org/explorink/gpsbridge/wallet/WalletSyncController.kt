@@ -60,11 +60,10 @@ class WalletSyncController(
     val engine: WalletSyncEngine = WalletSyncEngine(
         bytes = object : WalletSyncEngine.AssetBytes {
             override fun read(a: SyncAsset): ByteArray? {
-                // The manifest's own file name follows the tree's kind -- manifest.json
-                // or manifest.enc. The plan already put the right name in `relPath`; use
-                // it, so the two cannot disagree.
-                val f = if (a.isManifest) java.io.File(store.treeDir, store.manifestFile.name)
-                else store.assetFile(a.key, "dat")
+                // A manifest v3 file exists only in RAM, made at plan time: it is
+                // plaintext and never written to the phone's disk (WalletV3).
+                a.inline?.let { return it }
+                val f = store.assetFile(a.key, "dat")
                 return if (f.isFile) f.readBytes() else null
             }
         },
@@ -136,19 +135,38 @@ class WalletSyncController(
         persist = { q -> store.saveSyncState(q) },
     )
 
-    /** Reads and hashes the whole tree, then hands the queue back on the main thread. */
-    fun rebuildPlan() {
+    /**
+     * Reads and hashes the whole tree, then hands the queue back on the main thread.
+     *
+     * [board] is whose ledger the queue carries ([WalletLocalState.ledgerOf]): the
+     * board this sync will talk to, so another board's confirmations never stand in
+     * for its own. Left out, it is the board of the queue already installed; null
+     * means none is known, and the board last synced ([WalletLocalState.lastBoard])
+     * is used. [then] runs on the main thread once the queue is installed.
+     *
+     * [session] is true when the queue is built for a sync about to start: the
+     * root's confirmation is dropped so it counts as pending and the session runs
+     * even when nothing else changed, because sending the root is how the device
+     * re-checks the card ([WalletSyncQueue.forgetRoot]; the engine drops it again at
+     * start, for a caller that skips this).
+     */
+    fun rebuildPlan(board: String? = engine.queue.board, session: Boolean = false,
+                    then: (() -> Unit)? = null) {
         worker.execute {
             val wallet = store.load()
-            val state = store.loadState()
-            val plan = WalletSyncPlan.build(wallet, store.treeDir)
-            val queue = WalletSyncQueue(plan, state.confirmed, state.errors, state.queued,
-                state.fullQuality)
+            val key = board ?: store.loadState().lastBoard
+            val queue = store.syncQueue(key)
+            if (session) queue.forgetRoot()
+            // An empty plan for a wallet with documents is WalletV3.TooBig: a wallet
+            // written by an older build that does not fit the device's list files.
+            val tooBig = queue.plan.isEmpty() && wallet.items.isNotEmpty()
             val kind = wallet.manifestKind
             main.post {
                 engine.localManifest = kind
                 engine.setQueue(queue)
+                if (tooBig) listener.onLine("wallet list does not fit the device's 8 KB files")
                 listener.onPlanReady(queue)
+                then?.invoke()
             }
         }
     }

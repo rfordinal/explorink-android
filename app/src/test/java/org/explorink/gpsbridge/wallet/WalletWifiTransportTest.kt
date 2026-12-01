@@ -3,6 +3,7 @@ package org.explorink.gpsbridge.wallet
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -222,14 +223,21 @@ class WalletWifiTransportTest {
         assertFalse(r.retryable)
     }
 
+    /**
+     * Every asset goes over and matches byte for byte; the manifest v3 files never
+     * do. `/upload` writes what it is given, and they are plaintext titles only the
+     * sealed BLE channel may carry (T-2124). So the documents are on the card and
+     * not listed, and the states say exactly that.
+     */
     @Test
-    fun a_whole_wallet_goes_over_and_every_file_matches_byte_for_byte() {
+    fun a_whole_wallets_assets_go_over_and_the_list_never_does() {
         val store = SyncFixtures.store()
         SyncFixtures.addItem(store, "Passport", codes = listOf(
             WalletPipeline.CodeRequest(Symbology.QR, "TEST12345")))
         val q = SyncFixtures.queue(store, full = true)
         q.queueAll()
         val rec = ArrayList<String>()
+        val refused = ArrayList<String>()
         val engine = WalletSyncEngine(SyncFixtures.bytesOf(store),
             object : WalletSyncEngine.Listener {
                 override fun onAssetConfirmed(a: SyncAsset, transport: String, detail: String) {
@@ -237,25 +245,30 @@ class WalletWifiTransportTest {
                 }
 
                 override fun onAssetFailed(a: SyncAsset, reason: String) {
-                    throw AssertionError("${a.key}: $reason")
+                    if (!a.isManifest) throw AssertionError("${a.key}: $reason")
+                    refused.add(a.key)
                 }
             }, persist = { store.saveSyncState(it) })
         engine.setQueue(q)
         engine.useTransport(transport)
         engine.start()
 
-        assertEquals(q.plan.size, rec.size)
-        assertTrue(q.pending().isEmpty())
+        val assets = q.plan.filter { !it.isManifest }
+        assertEquals(assets.map { it.key }, rec)
+        assertTrue(q.pending().all { it.isManifest })
         // The card's bytes, compared against the phone's own tree. This is the check
         // `/api/hash` performs on the device, done again from the outside.
-        for (a in q.plan) {
+        for (a in assets) {
             val onCard = card(a.relPath)
             assertTrue("${a.relPath} is on the card", onCard.isFile)
             assertEquals(a.sha256, WalletFormat.sha256Hex(onCard.readBytes()))
         }
+        for (m in q.plan.filter { it.isManifest }) assertFalse(card(m.relPath).exists())
+        assertTrue(refused.isNotEmpty())
         // Nothing was left staged.
         assertTrue(card("wallet").walk().none { it.name.endsWith(".part") })
-        assertEquals(SyncState.FULLY_SYNCED, q.statusOf(store.load().items[0].id).state)
+        assertNotEquals(SyncState.FULLY_SYNCED, q.statusOf(store.load().items[0].id).state)
+        assertFalse(q.statusOf(store.load().items[0].id).usable)
     }
 
     @Test
@@ -269,23 +282,24 @@ class WalletWifiTransportTest {
         engine.setQueue(q)
         engine.useTransport(transport)
         engine.start()
-        assertTrue(q.pending().isEmpty())
+        assertTrue(q.pending().all { it.isManifest })
 
         device.requests.clear()
         val again = SyncFixtures.queue(store, full = true)
-        assertTrue(again.pending().isEmpty())
+        assertTrue(again.pending().all { it.isManifest })
         val engine2 = WalletSyncEngine(SyncFixtures.bytesOf(store),
             object : WalletSyncEngine.Listener {})
         engine2.setQueue(again)
         engine2.useTransport(transport)
         engine2.start()
-        // Not one request. And the card would have refused an overwrite anyway, which
-        // is exactly the failure a delta-less sync would hit on the second run.
+        // Not one request: every asset is confirmed, and the list is refused before
+        // the wire. The card would have refused an overwrite anyway, which is exactly
+        // the failure a delta-less sync would hit on the second run.
         assertTrue(device.requests.isEmpty())
     }
 
     @Test
-    fun a_title_change_puts_one_small_file_on_the_wire() {
+    fun a_title_never_reaches_the_card_over_wifi() {
         val store = SyncFixtures.store()
         SyncFixtures.addItem(store, "Passport")
         val q = SyncFixtures.queue(store, full = true)
@@ -307,10 +321,10 @@ class WalletWifiTransportTest {
         e2.useTransport(transport)
         e2.start()
 
-        assertEquals(1, device.requests.count { it.startsWith("POST /upload") })
-        assertTrue(delta.pending().isEmpty())
-        val onCard = File(device.cardRoot, "explorink/wallet/manifest.json").readText()
-        assertTrue(onCard.contains("Passport (renewed)"))
+        // A rename touches no image, and the list it does touch cannot go this way.
+        assertEquals(0, device.requests.count { it.startsWith("POST /upload") })
+        assertTrue(card("wallet").walk().filter { it.isFile }
+            .none { String(it.readBytes(), Charsets.ISO_8859_1).contains("Passport") })
     }
 
     private fun assertArrayEquals_(a: ByteArray, b: ByteArray) {

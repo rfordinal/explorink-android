@@ -20,7 +20,13 @@ class WalletSyncPlanTest {
         val plan = WalletSyncPlan.build(store.load(), store.treeDir)
 
         assertTrue(plan.isNotEmpty())
-        assertEquals(SyncAsset.MANIFEST_KEY, plan.first().key)
+        // The manifest v3 files lead, list pages and chunks first and the root last
+        // of them: the device checks the root's files are on the card (T-2124).
+        val manifest = plan.takeWhile { it.isManifest }
+        assertTrue(manifest.size >= 3)
+        assertEquals(SyncAsset.ROOT_KEY, manifest.last().key)
+        assertTrue(manifest.dropLast(1).all { it.isListOrChunk })
+        assertTrue(plan.drop(manifest.size).none { it.isManifest })
         assertEquals(SyncClass.ONE_TO_ONE, plan.last().cls)
 
         // The class order IS the order, for the whole plan.
@@ -133,7 +139,14 @@ class WalletSyncPlanTest {
         val plan = WalletSyncPlan.build(store.load(), store.treeDir)
         val a = plan.first { !it.isManifest }
         assertEquals("wallet/${a.key.substring(0, 2)}/${a.key}.dat", a.relPath)
-        assertEquals("wallet/manifest.json", plan.first { it.isManifest }.relPath)
+        assertEquals(null, a.inline)
+        assertEquals("wallet/index.json", plan.first { it.isRoot }.relPath)
+        for (m in plan.filter { it.isListOrChunk }) {
+            assertEquals("wallet/${m.key}.json", m.relPath)
+            // The name is the hash of the bytes: the device refuses anything else
+            // (`ERR id mismatch`).
+            assertEquals(m.key.substring(2), WalletV3.idOf(m.inline!!))
+        }
         // The device's own path rules, so a doomed transfer is never begun.
         assertTrue(plan.all { org.explorink.gpsbridge.TransferFrames.isSafeRelPath("explorink/${it.relPath}") })
     }
@@ -189,8 +202,13 @@ class WalletSyncPlanTest {
         assertTrue(store.assetFile(greyPage, "dat").isFile)
     }
 
+    /**
+     * The v3 files are made from the model, never read off the disk: the phone's
+     * own manifest at rest is not what the device reads, and is not even needed
+     * for the plan.
+     */
     @Test
-    fun a_wallet_with_no_manifest_file_plans_nothing_for_it() {
+    fun the_manifest_files_come_from_the_model_not_the_disk() {
         val store = SyncFixtures.store()
         SyncFixtures.addItem(store, "Passport")
         // Hold the wallet in hand before removing its file, so the plan really is
@@ -200,7 +218,14 @@ class WalletSyncPlanTest {
         val wallet = store.load()
         assertTrue(File(store.treeDir, "manifest.json").delete())
         val plan = WalletSyncPlan.build(wallet, store.treeDir)
-        assertFalse(plan.any { it.isManifest })
+        val files = WalletV3.split(wallet)
+        assertTrue(plan.first { it.isRoot }.inline!!.contentEquals(files.root))
+        assertEquals(files.lists.size + files.chunks.size, plan.count { it.isListOrChunk })
+        assertTrue(plan.filter { it.isManifest }.all { it.sha256 == WalletFormat.sha256Hex(it.inline!!) })
         assertTrue(plan.any { it.cls == SyncClass.FIT })
+        // Nothing v3 was written to the phone's disk: they are plaintext titles.
+        assertFalse(File(store.treeDir, "index.json").exists())
+        assertFalse(File(store.treeDir, "l").exists())
+        assertFalse(File(store.treeDir, "m").exists())
     }
 }

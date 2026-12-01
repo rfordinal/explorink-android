@@ -571,19 +571,35 @@ data class ConfirmedAsset(
 }
 
 /**
+ * What one board said it holds, and what it last refused. A confirmation is a
+ * fact about one card, so it is kept per board (T-2124): before this, a ledger
+ * filled against board A made board B's documents read "usable on device" while
+ * B held none of them.
+ */
+data class BoardLedger(
+    val confirmed: Map<String, ConfirmedAsset> = emptyMap(),
+    /** Asset key to last failure reason. Cleared when that asset lands. */
+    val errors: Map<String, String> = emptyMap(),
+)
+
+/**
  * App-private state the wallet format does not carry. Kept in `state.json`
  * beside the manifest so `manifest.json` stays byte-identical to a generator run.
  *
- * Three maps, and none of them is an item state:
+ * None of these is an item state:
  *
- *  - [confirmed] -- the ledger. What the device said it holds. Survives a kill,
- *    which is what makes resume work across app restarts (brief section 29).
+ *  - [boards] -- the ledger, per board (BLE address, uppercase: the key
+ *    `BoardPanels` and the pairing table use). What each device said it holds.
+ *    Survives a kill, which is what makes resume work across app restarts
+ *    (brief section 29).
+ *  - [lastBoard] -- the board of the last sync, so a screen with no board
+ *    connected still shows where the documents stood on the one they went to.
  *  - [queued] -- item ids the rider asked to sync. Intent, not progress.
- *  - [errors] -- asset id to last failure reason. Cleared when that asset lands.
  *  - [sourceNames] -- the picked images' display names, for the item id recipe.
  */
 data class WalletLocalState(
-    val confirmed: Map<String, ConfirmedAsset> = emptyMap(),
+    val boards: Map<String, BoardLedger> = emptyMap(),
+    val lastBoard: String? = null,
     val queued: Set<String> = emptySet(),
     /**
      * Items the rider asked for at full resolution. The 1:1 level is deferred by
@@ -591,65 +607,102 @@ data class WalletLocalState(
      * an intent, like [queued], not a fact about the card.
      */
     val fullQuality: Set<String> = emptySet(),
-    val errors: Map<String, String> = emptyMap(),
     val sourceNames: Map<String, List<String>> = emptyMap(),
 ) {
+    /** [board]'s ledger, empty for an unknown or null board -- never another board's. */
+    fun ledgerOf(board: String?): BoardLedger =
+        board?.let { boards[boardKey(it)] } ?: BoardLedger()
+
     /**
-     * The one question the ledger answers. Both halves matter: the id says which
-     * asset, the hash says which bytes.
+     * The board a screen should show states for: the connected one, else the one
+     * last synced. Null when neither is known, and then nothing reads as on a card.
      */
-    fun isConfirmed(assetId: String, sha256: String): Boolean =
-        confirmed[assetId]?.sha256 == sha256
+    fun boardFor(connected: String?): String? = connected?.let { boardKey(it) } ?: lastBoard
+
+    /** A copy with [board]'s ledger replaced. A null board changes nothing. */
+    fun withLedger(board: String?, ledger: BoardLedger): WalletLocalState {
+        if (board == null) return this
+        val key = boardKey(board)
+        val all = LinkedHashMap(boards)
+        all[key] = ledger
+        return copy(boards = all, lastBoard = key)
+    }
+
+    /** Every board's ledger with [keep] applied to its keys. */
+    fun filterLedgers(keep: (String) -> Boolean): WalletLocalState =
+        copy(boards = boards.mapValues { (_, l) ->
+            BoardLedger(l.confirmed.filterKeys(keep), l.errors.filterKeys(keep))
+        })
 
     fun toJson(): String {
-        val conf = LinkedHashMap<String, Any?>()
-        for ((k, v) in confirmed) conf[k] = v.toJson()
+        val all = LinkedHashMap<String, Any?>()
+        for ((board, l) in boards) {
+            val conf = LinkedHashMap<String, Any?>()
+            for ((k, v) in l.confirmed) conf[k] = v.toJson()
+            val errs = LinkedHashMap<String, Any?>()
+            for ((k, v) in l.errors) errs[k] = v
+            all[board] = linkedMapOf<String, Any?>("confirmed" to conf, "errors" to errs)
+        }
         val sources = LinkedHashMap<String, Any?>()
         for ((k, v) in sourceNames) sources[k] = v
-        val errs = LinkedHashMap<String, Any?>()
-        for ((k, v) in errors) errs[k] = v
         return Json.write(linkedMapOf<String, Any?>(
-            "version" to 2,
-            "confirmed" to conf,
+            "version" to VERSION,
+            "boards" to all,
+            "lastBoard" to lastBoard,
             "queued" to queued.toList(),
             "fullQuality" to fullQuality.toList(),
-            "errors" to errs,
             "sourceNames" to sources,
         )) + "\n"
     }
 
     companion object {
+        /** 3: the ledger is per board (T-2124). */
+        const val VERSION = 3
+
+        /** One spelling of a board, the one `BoardPanels` and `SyncPairings` use. */
+        fun boardKey(address: String): String = address.uppercase()
+
         /**
-         * A version-1 file (P4/P5) carried a `syncState` map instead of a ledger.
-         * There is no honest migration for it -- "ON_DEVICE" recorded no hash and
-         * no bytes, so it cannot become a confirmation -- so the states are
-         * **dropped** and every item falls back to LOCAL_ONLY. The wallet then
-         * re-syncs once. That is the right way round: forgetting a confirmation
-         * costs a transfer, inventing one shows "synced" for bytes nobody checked.
+         * Before version 3 the ledger was one map for every board, and there is no
+         * telling which board a confirmation came from. So it is **dropped**: every
+         * item falls back to "not on the device" and the wallet re-syncs once.
+         * Forgetting a confirmation costs a transfer; inventing one shows "synced" for
+         * bytes nobody checked. Cheap now because the wallet is unpublished
+         * (`docs/tasks/T-2124.md`). The intents -- queued, full quality, source names --
+         * are not about a card and are kept. A version-1 file's `syncState` was
+         * dropped the same way.
          */
         fun fromJson(text: String): WalletLocalState {
             val o = Json.asMap(Json.parse(text))
-            val conf = LinkedHashMap<String, ConfirmedAsset>()
-            for ((k, v) in Json.asMap(o["confirmed"] ?: emptyMap<String, Any?>())) {
-                conf[k] = ConfirmedAsset.fromJson(Json.asMap(v))
+            val version = (o["version"] as? Number)?.toInt() ?: 1
+            val boards = LinkedHashMap<String, BoardLedger>()
+            if (version >= VERSION) {
+                for ((board, v) in Json.asMap(o["boards"] ?: emptyMap<String, Any?>())) {
+                    val l = Json.asMap(v)
+                    val conf = LinkedHashMap<String, ConfirmedAsset>()
+                    for ((k, c) in Json.asMap(l["confirmed"] ?: emptyMap<String, Any?>())) {
+                        conf[k] = ConfirmedAsset.fromJson(Json.asMap(c))
+                    }
+                    val errs = LinkedHashMap<String, String>()
+                    for ((k, e) in Json.asMap(l["errors"] ?: emptyMap<String, Any?>())) {
+                        errs[k] = Json.asString(e)
+                    }
+                    boards[boardKey(board)] = BoardLedger(conf, errs)
+                }
             }
             val sources = LinkedHashMap<String, List<String>>()
             for ((k, v) in Json.asMap(o["sourceNames"] ?: emptyMap<String, Any?>())) {
                 sources[k] = Json.asList(v).map { Json.asString(it) }
             }
-            val errs = LinkedHashMap<String, String>()
-            for ((k, v) in Json.asMap(o["errors"] ?: emptyMap<String, Any?>())) {
-                errs[k] = Json.asString(v)
-            }
             return WalletLocalState(
-                confirmed = conf,
+                boards = boards,
+                lastBoard = if (version >= VERSION) (o["lastBoard"] as? String) else null,
                 queued = Json.asList(o["queued"] ?: emptyList<Any?>())
                     .map { Json.asString(it) }.toSet(),
                 // Absent on a file written before the 1:1 level became deferrable, and
                 // an empty set is the right reading: nobody had asked for it yet.
                 fullQuality = Json.asList(o["fullQuality"] ?: emptyList<Any?>())
                     .map { Json.asString(it) }.toSet(),
-                errors = errs,
                 sourceNames = sources,
             )
         }

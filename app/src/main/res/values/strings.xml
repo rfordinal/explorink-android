@@ -25,6 +25,8 @@
     <string name="ok">OK</string>
     <string name="wallet_import_done">%1$s imported</string>
     <string name="wallet_import_failed">Import failed</string>
+    <!-- An edit refused because one page or one list entry would not fit an 8 KB wallet list file on the device. T-2124. -->
+    <string name="wallet_too_big">This page is too big for the device\'s wallet list</string>
     <!-- T-185. One wallet is built for one screen size, and a document cannot be
          redrawn for another later: the phone keeps no source pages. So these name
          both sizes and the only remedy. A size, never a device model (Outline
@@ -82,6 +84,8 @@
     <string name="item_status_full_held_grey">Grey for zooming in, and full resolution, are still on this phone: zoomed in, the device shows this photo in black and white. Send them below.</string>
     <string name="item_status_index_pending">The wallet\'s list on the device still has to be updated.</string>
     <string name="sync_pending_failed">%1$s to send, %2$s part(s) did not arrive</string>
+    <!-- The device refused a wallet list file for size or memory (ERR manifest too big / ERR oom). Resending does not help, so this says what does. T-2124. -->
+    <string name="sync_list_refused">The device could not take the wallet list. Remove a document and send again.</string>
     <string name="sync_everything_sent">Everything queued is on the device</string>
     <!-- T-2123: said instead of the line above when full resolution stayed here. -->
     <plurals name="sync_sent_full_held">

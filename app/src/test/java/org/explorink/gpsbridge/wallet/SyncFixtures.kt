@@ -13,6 +13,9 @@ import java.nio.file.Files
  */
 object SyncFixtures {
 
+    /** The board most tests sync to. The ledger is per board (T-2124). */
+    const val BOARD = "AA:BB:CC:DD:EE:01"
+
     /** A page with some ink in it, so the dither and the RLE do real work. */
     fun page(w: Int = 300, h: Int = 420): GrayImage {
         val px = ByteArray(w * h)
@@ -73,10 +76,8 @@ object SyncFixtures {
      * has to say so, and the default being off is exactly what most of these tests are
      * about now.
      */
-    fun queue(store: WalletStore, full: Boolean = false): WalletSyncQueue {
-        val state = store.loadState()
-        val q = WalletSyncQueue(WalletSyncPlan.build(store.load(), store.treeDir),
-            state.confirmed, state.errors, state.queued, state.fullQuality)
+    fun queue(store: WalletStore, full: Boolean = false, board: String? = BOARD): WalletSyncQueue {
+        val q = store.syncQueue(board)
         if (full) for (item in store.load().items) q.requestFullQuality(item.id)
         return q
     }
@@ -84,8 +85,8 @@ object SyncFixtures {
     fun bytesOf(store: WalletStore): WalletSyncEngine.AssetBytes =
         object : WalletSyncEngine.AssetBytes {
             override fun read(a: SyncAsset): ByteArray? {
-                val f = if (a.isManifest) File(store.treeDir, store.manifestFile.name)
-                else store.assetFile(a.key, "dat")
+                a.inline?.let { return it }
+                val f = store.assetFile(a.key, "dat")
                 return if (f.isFile) f.readBytes() else null
             }
         }

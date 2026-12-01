@@ -85,7 +85,7 @@ class WalletSyncEngineTest {
         assertEquals(q.plan.size, persisted.size)
         assertEquals((1..q.plan.size).toList(), persisted)
         // ...and it really is on disk, so a kill here resumes rather than restarts.
-        assertEquals(q.plan.size, store.loadState().confirmed.size)
+        assertEquals(q.plan.size, store.loadState().ledgerOf(SyncFixtures.BOARD).confirmed.size)
     }
 
     @Test
@@ -355,7 +355,7 @@ class WalletSyncEngineTest {
         })
         e.start()
         assertEquals(4, rec.confirmed.size)
-        assertEquals(4, store.loadState().confirmed.size)
+        assertEquals(4, store.loadState().ledgerOf(SyncFixtures.BOARD).confirmed.size)
 
         val again = SyncFixtures.queue(store, full = true)
         assertEquals(q.plan.size - 4, again.pending().size)

@@ -31,6 +31,14 @@ class WalletSyncQueue(
      * and can never claim `fully synced`, which is what a state is for.
      */
     fullQuality: Set<String> = emptySet(),
+    /**
+     * The board this ledger is about: its BLE address, uppercase, the key
+     * `BoardPanels` uses -- or null when no board is known. A confirmation is a
+     * fact about one card, so [confirmed] must be that board's own
+     * ([WalletLocalState.ledgerOf]); the queue only carries the key back to the
+     * store ([WalletStore.saveSyncState]).
+     */
+    val board: String? = null,
 ) {
 
     private val ledger = LinkedHashMap(confirmed)
@@ -65,11 +73,12 @@ class WalletSyncQueue(
     }
 
     /**
-     * The manifest rides along with any queued item and is never queued on its own.
+     * The manifest files ride along with any queued item and are never queued on
+     * their own.
      *
-     * It is also the reason a title change costs one small upload and nothing else
-     * (brief section 40): the manifest is a file like any other, its hash changes
-     * when the title does, and every image asset's hash does not.
+     * They are also the reason a title change costs a small upload and nothing else
+     * (brief section 40): the list page and the root holding that title get new
+     * bytes, and every image asset's hash does not.
      */
     private fun isWanted(a: SyncAsset): Boolean {
         if (a.isManifest) return wanted.isNotEmpty()
@@ -142,6 +151,40 @@ class WalletSyncQueue(
         failures.clear()
     }
 
+    /**
+     * Forget that this board holds the root, so it goes out again.
+     *
+     * Called at the start of every session ([WalletSyncEngine.start]). The root is
+     * the one file the device checks against the card before installing it: every
+     * list page and chunk it reaches must be there, or the answer is
+     * `ERR missing <id>` and the old list stays (`docs/tasks/T-2124.md`, "Phone
+     * sync"). A card can lose a file behind this phone's back -- another phone, a
+     * card swap, a wipe -- and sending the root is what asks. It is a few hundred
+     * bytes.
+     */
+    fun forgetRoot() {
+        ledger.remove(SyncAsset.ROOT_KEY)
+    }
+
+    /**
+     * The device said the root reaches a file the card lacks. This board's
+     * ledger is wrong about some list page or chunk and the answer names only
+     * one, so every one of them is forgotten and resent, and the root's failure
+     * is cleared so it goes after them in the same pass.
+     */
+    fun forgetListsAndChunks() {
+        ledger.keys.removeAll { SyncAsset.isListOrChunkKey(it) }
+        failures.keys.removeAll { SyncAsset.isListOrChunkKey(it) }
+        failures.remove(SyncAsset.ROOT_KEY)
+    }
+
+    /**
+     * True when the device refused a manifest file for its size or its memory.
+     * Sending again does not fix either, so the screen says what does (remove a
+     * document) instead of "N parts did not arrive".
+     */
+    fun listRefused(): Boolean = plan.any { it.isManifest && isListRefusal(failures[it.key]) }
+
     // --- what to send next -------------------------------------------------
 
     /**
@@ -198,7 +241,11 @@ class WalletSyncQueue(
      */
     fun statusOf(itemId: String): ItemStatus {
         val mine = plan.filter { it.itemId == itemId }
-        val manifest = plan.firstOrNull { it.isManifest }
+        // The root alone decides "listed": the device installs a root only after it
+        // has checked every list page and chunk that root reaches is on the card
+        // (firmware `WalletManifestInstall.cpp`), so a confirmed root implies the
+        // rest. A root that is absent from the plan means an empty plan.
+        val manifest = plan.firstOrNull { it.isRoot }
         val manifestOk = manifest == null || isConfirmed(manifest)
 
         var confirmedCount = 0
@@ -220,13 +267,14 @@ class WalletSyncQueue(
                 if (isConfirmed(a)) usableConfirmed++
             }
         }
-        if (manifest != null && manifest.key in failures && itemId in wanted) failedCount++
+        if (itemId in wanted && plan.any { it.isManifest && it.key in failures }) failedCount++
 
         val allOk = manifestOk && mine.isNotEmpty() && confirmedCount == mine.size
         val usable = manifestOk && usableConfirmed == usableTotal && usableTotal > 0
         val running = inFlight != null &&
             (plan.firstOrNull { it.key == inFlight }?.itemId == itemId ||
-                (inFlight == SyncAsset.MANIFEST_KEY && itemId in wanted))
+                ((inFlight == SyncAsset.ROOT_KEY || SyncAsset.isListOrChunkKey(inFlight!!)) &&
+                    itemId in wanted))
 
         val state = when {
             allOk -> SyncState.FULLY_SYNCED
@@ -318,10 +366,10 @@ class WalletSyncQueue(
         val failedAssets: Int,
         val totalBytes: Long,
         val confirmedBytes: Long,
-        /** Manifest, FIT and every verified code confirmed. */
+        /** Root, FIT and every verified code confirmed. */
         val usable: Boolean,
         /**
-         * True when the wallet's manifest as it stands on disk has been confirmed.
+         * True when the wallet's root as the phone would send it now has been confirmed.
          *
          * It is a **wallet-wide** fact carried on every item because it decides each
          * item's state: importing any document rewrites the manifest, so a document
@@ -368,5 +416,25 @@ class WalletSyncQueue(
         val fraction: Float
             get() = if (totalBytes <= 0L) 0f
             else ((confirmedBytes + inFlightBytes).toFloat() / totalBytes).coerceIn(0f, 1f)
+    }
+
+    companion object {
+        /**
+         * `ERR manifest too big` or `ERR oom` (firmware `WalletManifestIngest.h`,
+         * `manifestIngestReason`). The edit-time budget ([WalletStore]) should make
+         * the first impossible; `oom` is a board with too little heap for one 8 KB
+         * file, which sending again in the same state does not fix either.
+         */
+        fun isListRefusal(reason: String?): Boolean {
+            if (reason == null) return false
+            val r = reason.removePrefix("ERR ").trim()
+            return r == "manifest too big" || r == "oom"
+        }
+
+        /** `ERR missing <16 hex>`: the root reaches a file the card does not hold. */
+        fun isMissingRefusal(reason: String?): Boolean =
+            reason != null && MISSING.matches(reason.removePrefix("ERR ").trim())
+
+        private val MISSING = Regex("missing [0-9a-f]{16}")
     }
 }
