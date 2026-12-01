@@ -38,6 +38,14 @@ enum class SyncClass(val label: String) {
 
     /** The 1:1 level, up to 4x4 screens a page. The bulk, and the least urgent. */
     ONE_TO_ONE("1:1"),
+    /**
+     * The whole-page 2bpp grey (`greyPageImage`, assetType 6) of the DETAIL and 1:1
+     * levels: what keeps a photo grey once the rider zooms in and pans, which the
+     * one-screen plane set cannot (T-196). Deferred with 1:1 -- sent when the rider
+     * asks for full quality -- because it is the bytes that once made a photo take
+     * half an hour over BLE: a 2bpp page is twice its 1bpp page.
+     */
+    GREY_ZOOM("grey zoom"),
 
     /**
      * A code whose stored bytes did **not** decode back. Sent last and never
@@ -45,6 +53,10 @@ enum class SyncClass(val label: String) {
      * be presented as trusted, so it may not be what makes a document look ready.
      */
     UNVERIFIED_CODE("unverified code"),
+    ;
+
+    /** Held on the phone until the rider asks for full quality (`WalletSyncQueue.full`). */
+    val deferred: Boolean get() = this == ONE_TO_ONE || this == GREY_ZOOM
 }
 
 /**
@@ -143,21 +155,28 @@ object WalletSyncPlan {
                     }
                     // Grey: the plane set is the screen the viewer opens at, so it
                     // outranks the whole-page 2bpp copy.
-                    level.greyPlanes?.let {
-                        out.add(asset(item, page, itemIndex, pageIndex, cls, it.assetId,
-                            treeDir, rank = -2))
+                    // Only at FIT: the plane set is one screen, and the device draws it
+                    // only where it is the same picture as the page image. At DETAIL
+                    // and 1:1 it would be 190 kB a level nothing opens (T-196).
+                    if (levelName == "fit") {
+                        level.greyPlanes?.let {
+                            out.add(asset(item, page, itemIndex, pageIndex, cls, it.assetId,
+                                treeDir, rank = -2))
+                        }
                     }
-                    // The 2bpp grey form (`greyPageImage`, assetType 6) is **not sent**
-                    // and that is not an omission: the device draws grey from the baked
-                    // plane set, and its parser reads this one only so a host preview can
-                    // render a four-level PNG through the same code
-                    // (firmware `WalletManifestParser.h:76`). On a grey A4 document the
-                    // three of them are 1.6 MB of 2.8 MB, so shipping them spent 57 % of
-                    // a transfer on bytes nothing on the device would ever open. It stays
-                    // on the phone for a second renderer; the manifest still lists it, and
-                    // a listed asset the device never opens costs nothing.
-                    //
-                    // Measured 2026-08-19: a photo took half an hour over BLE.
+                    // The 2bpp grey form (`greyPageImage`, assetType 6): the device
+                    // windows it like the 1bpp page image, so it is what keeps a photo
+                    // grey at DETAIL and 1:1, where the one-screen plane set cannot pan
+                    // (T-196, firmware docs/wallet-viewer.md). Not at FIT: there the
+                    // plane set is the same picture and the device prefers it. Sent in
+                    // its own deferred class, because on a grey A4 these were 1.6 MB of
+                    // 2.8 MB and a photo once took half an hour over BLE (2026-08-19).
+                    if (levelName != "fit") {
+                        level.greyPageImage?.let {
+                            out.add(asset(item, page, itemIndex, pageIndex, SyncClass.GREY_ZOOM, it.assetId,
+                                treeDir, rank = WalletFormat.LEVELS.indexOf(levelName).toLong()))
+                        }
+                    }
                 }
                 for ((codeIndex, code) in page.codes.withIndex()) {
                     val cls = if (code.verified) SyncClass.CODE else SyncClass.UNVERIFIED_CODE

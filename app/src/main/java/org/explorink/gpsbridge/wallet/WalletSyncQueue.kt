@@ -75,7 +75,7 @@ class WalletSyncQueue(
         if (a.isManifest) return wanted.isNotEmpty()
         if (a.itemId !in wanted) return false
         // Deferred, not excluded: see `fullQuality`.
-        if (a.cls == SyncClass.ONE_TO_ONE && a.itemId !in full) return false
+        if (a.cls.deferred && a.itemId !in full) return false
         return true
     }
 
@@ -102,7 +102,7 @@ class WalletSyncQueue(
         val out = LinkedHashMap<String, Long>()
         for (a in plan) {
             val id = a.itemId ?: continue
-            if (a.cls != SyncClass.ONE_TO_ONE || id !in wanted || id in full || isConfirmed(a)) continue
+            if (!a.cls.deferred || id !in wanted || id in full || isConfirmed(a)) continue
             out[id] = (out[id] ?: 0L) + a.bytes.toLong()
         }
         return out
@@ -110,7 +110,7 @@ class WalletSyncQueue(
 
     /** Bytes this item is holding back until the rider asks for full resolution. */
     fun deferredBytes(itemId: String): Long =
-        plan.filter { it.itemId == itemId && it.cls == SyncClass.ONE_TO_ONE && !isConfirmed(it) }
+        plan.filter { it.itemId == itemId && it.cls.deferred && !isConfirmed(it) }
             .sumOf { it.bytes.toLong() }
 
     // --- the ledger --------------------------------------------------------

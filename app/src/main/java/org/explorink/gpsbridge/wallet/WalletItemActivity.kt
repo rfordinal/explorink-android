@@ -150,7 +150,12 @@ class WalletItemActivity : Activity() {
                 if (st.usable) R.string.item_status_error_usable else R.string.item_status_error
         }))
         if (st.state == SyncState.USABLE_ON_DEVICE && item.id !in store.loadState().fullQuality) {
-            sb.append(' ').append(getString(R.string.item_status_full_held))
+            // A grey document also holds its zoom grey back (SyncClass.GREY_ZOOM), and
+            // without it the device turns the photo black and white the moment the
+            // rider zooms in: said here, never left for the rider to discover (T-196).
+            sb.append(' ').append(getString(
+                if (item.grey && store.hasGreyAssets(item)) R.string.item_status_full_held_grey
+                else R.string.item_status_full_held))
         }
         if (!st.manifestConfirmed && st.assets > 0 && st.confirmedAssets == st.assets) {
             sb.append(' ').append(getString(R.string.item_status_index_pending))

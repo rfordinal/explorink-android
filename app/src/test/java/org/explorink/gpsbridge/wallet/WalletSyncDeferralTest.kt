@@ -85,7 +85,9 @@ class WalletSyncDeferralTest {
         val q = SyncFixtures.queue(store)
         q.queue(item.id)
         val deferred = q.deferredBytes(item.id)
-        val oneToOne = q.plan.filter { it.itemId == item.id && it.cls == SyncClass.ONE_TO_ONE }
+        // Deferred means the 1:1 level and, on a grey document, the zoom grey
+        // (SyncClass.GREY_ZOOM, T-196): both wait for "Send full quality".
+        val oneToOne = q.plan.filter { it.itemId == item.id && it.cls.deferred }
             .sumOf { it.bytes.toLong() }
         assertEquals(oneToOne, deferred)
         assertTrue("a grey document defers real bytes: $deferred", deferred > 0L)
@@ -109,13 +111,16 @@ class WalletSyncDeferralTest {
 
         val byClass = q.plan.groupBy { it.cls }
             .mapValues { e -> e.value.sumOf { it.bytes.toLong() } }
-        assertEquals("the 1:1 level is the bulk of a document: $byClass",
-            SyncClass.ONE_TO_ONE, byClass.maxByOrNull { it.value }!!.key)
+        // On a grey document the 2bpp zoom grey (twice its 1bpp page per level) is now
+        // the single biggest class, and it is deferred with 1:1 (T-196): the bulk is
+        // still what waits for "Send full quality".
+        assertTrue("the deferred classes are the bulk of a document: $byClass",
+            byClass.maxByOrNull { it.value }!!.key.deferred)
 
         val offered = q.pending().sumOf { it.bytes.toLong() }
         val whole = q.plan.sumOf { it.bytes.toLong() }
         assertTrue("offered $offered of $whole", offered < whole)
-        assertEquals("what is held back is exactly the 1:1 level",
+        assertEquals("what is held back is exactly the deferred classes",
             whole - offered, q.deferredBytes(item.id))
     }
 
@@ -174,5 +179,43 @@ class WalletSyncDeferralTest {
         }
         assertTrue(q.heldOnPhone().isEmpty())
         assertEquals(0L, q.deferredBytes(item.id))
+    }
+
+    @Test
+    fun zoom_grey_is_planned_deferred_and_sent_with_full_quality() {
+        val (store, item) = greyItem()
+        val q = SyncFixtures.queue(store)
+        val zoomGrey = q.plan.filter { it.itemId == item.id && it.cls == SyncClass.GREY_ZOOM }
+        // DETAIL and 1:1 each carry one whole-page 2bpp asset; FIT does not -- its
+        // plane set is the same picture and the device prefers it (T-196).
+        assertEquals(2, zoomGrey.size)
+        q.queue(item.id)
+        assertTrue("zoom grey is not pending by default", q.pending().none { it.cls == SyncClass.GREY_ZOOM })
+        assertTrue("and it is counted as held on the phone",
+            q.heldOnPhone().getValue(item.id) >= zoomGrey.sumOf { it.bytes.toLong() })
+        q.requestFullQuality(item.id)
+        assertEquals(2, q.pending().count { it.cls == SyncClass.GREY_ZOOM })
+    }
+
+    @Test
+    fun grey_planes_are_planned_only_at_fit() {
+        // The one-screen plane set is drawn only where it is the same picture as the
+        // page image; at DETAIL and 1:1 nothing opens it (T-196).
+        val (store, item) = greyItem()
+        val wallet = store.load()
+        val levels = wallet.items.first { it.id == item.id }.pages.first().levels
+        val planeIds = levels.mapValues { it.value.greyPlanes?.assetId }
+        val planned = SyncFixtures.queue(store).plan.map { it.key }.toSet()
+        assertTrue(planeIds["fit"] in planned)
+        assertTrue(planeIds["detail"] == null || planeIds["detail"] !in planned)
+        assertTrue(planeIds["one_to_one"] == null || planeIds["one_to_one"] !in planned)
+    }
+
+    @Test
+    fun a_document_without_grey_plans_no_zoom_grey() {
+        val store = SyncFixtures.store()
+        val item = SyncFixtures.addItem(store, "Ticket")
+        val q = SyncFixtures.queue(store)
+        assertTrue(q.plan.none { it.itemId == item.id && it.cls == SyncClass.GREY_ZOOM })
     }
 }
