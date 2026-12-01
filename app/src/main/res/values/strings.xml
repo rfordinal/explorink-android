@@ -15,7 +15,7 @@
     <string name="wallet_no_picker">no picker on this device</string>
     <string name="wallet_import_running">an import is already running</string>
     <string name="wallet_default_title">Document</string>
-    <string name="wallet_grey_box">grey (scan or photo): richer tone, +635 ms an entry, cannot pan</string>
+    <string name="wallet_grey_box">grey (scan or photo): richer tone, about 2 s slower a page</string>
     <string name="wallet_photo_box">photograph: smooth tones by dithering (implies grey; a scan does not want it)</string>
     <string name="wallet_import_one">Import 1 page</string>
     <string name="wallet_import_many">Import %1$s pages</string>
