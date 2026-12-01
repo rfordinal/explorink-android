@@ -146,6 +146,7 @@
     <string name="sync_n_nothing_pending">nothing pending - queue an item first</string>
     <string name="sync_n_no_bridge">bridge service not bound yet</string>
     <string name="sync_n_running">a sync is already running</string>
+    <string name="sync_n_wifi_assets_only">Wi-Fi sends the pages only. The document list still goes over Bluetooth.</string>
     <string name="sync_n_not_connected">the device is not connected - open its wallet</string>
     <string name="sync_n_not_paired">this phone is not paired with %1$s - pair first</string>
     <string name="sync_n_no_camera">pairing needs the camera, and this phone has no camera app</string>

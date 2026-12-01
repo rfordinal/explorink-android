@@ -42,6 +42,15 @@ interface WalletTransport {
     val label: String
 
     /**
+     * Whether this wire can carry the manifest v3 files (the `.json` files under `wallet/`).
+     *
+     * Only the sealed BLE channel can: the device encrypts the list before it
+     * touches the card. A transport answering false gets assets only, and the
+     * engine neither sends nor fails a list file over it (T-2124 app review, 2).
+     */
+    val carriesList: Boolean get() = true
+
+    /**
      * Measured throughput, bytes per second, used for estimates only.
      *
      * BLE 8-9 kB/s from this app (`docs/ble-map-transfer-protocol.md:565`, `:665`),

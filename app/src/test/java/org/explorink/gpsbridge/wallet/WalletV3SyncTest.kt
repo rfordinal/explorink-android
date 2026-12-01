@@ -2,6 +2,7 @@ package org.explorink.gpsbridge.wallet
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -241,16 +242,20 @@ class WalletV3SyncTest {
     // --- the budget at edit time ------------------------------------------------
 
     private fun tooBigItem(): WalletItem {
+        val codes = bigCodes()
+        val level = WalletLevel(0, 0, 0, 0, emptyList(), null)
+        val page = WalletPage("p001", "a4", linkedMapOf("fit" to level), codes)
+        return WalletItem("bbbb000000000000", "Big", "2026-08-18T00:00:00Z", 0, listOf(page))
+    }
+
+    private fun bigCodes(): List<MachineReadableCode> {
         // One page with forty long codes: its chunk record alone is over 8,150 B,
         // and a page is never split across two chunks.
-        val codes = (0 until 40).map { i ->
+        return (0 until 40).map { i ->
             MachineReadableCode("c%03d".format(i), "qr", "X".repeat(200), true,
                 "%016x".format(0x7700000000000000L + i), "portrait", 1, 4, 4, 100, 100,
                 "0".repeat(64), null)
         }
-        val level = WalletLevel(0, 0, 0, 0, emptyList(), null)
-        val page = WalletPage("p001", "a4", linkedMapOf("fit" to level), codes)
-        return WalletItem("bbbb000000000000", "Big", "2026-08-18T00:00:00Z", 0, listOf(page))
     }
 
     @Test
@@ -276,5 +281,228 @@ class WalletV3SyncTest {
         assertTrue(stateBefore.contentEquals(File(store.root, "state.json").readBytes()))
         assertEquals(treeBefore, store.treeDir.walk().filter { it.isFile }.map { it.path }.toSet())
         assertEquals(1, store.load().items.size)
+    }
+
+    // --- T-2124 app review --------------------------------------------------
+
+    /**
+     * Finding 1: a re-import under the same item id that is refused as too big
+     * leaves the old document's asset files byte-identical. The asset ids are the
+     * same names, so an unstaged import had overwritten them before the refusal.
+     */
+    @Test
+    fun a_refused_reimport_leaves_the_old_documents_assets_byte_identical() {
+        val store = SyncFixtures.store()
+        val old = SyncFixtures.addItem(store, "Passport")
+        val before = store.treeDir.walk().filter { it.isFile }
+            .associate { it.path to it.readBytes() }
+
+        // The same id, other pixels: every asset gets the old file names and new bytes.
+        val inverted = SyncFixtures.page().let { g ->
+            GrayImage(g.width, g.height, ByteArray(g.pixels.size) { (255 - g.pixels[it]).toByte() })
+        }
+        val staged = store.stagingSink()
+        val again = store.pipeline().buildItem(old.id, old.title, old.createdAt, 0,
+            listOf(WalletPipeline.PageSource(inverted, "Passport-0.png")), staged, paper = "a5")
+        val stagedDir = File(store.root, "staging")
+        assertTrue("the re-render must reuse the old names with other bytes",
+            stagedDir.walk().filter { it.isFile }.any { f ->
+                val twin = File(File(store.treeDir, f.parentFile.name), f.name)
+                twin.isFile && !twin.readBytes().contentEquals(f.readBytes())
+            })
+        val big = again.copy(pages = listOf(again.pages[0].copy(codes = bigCodes())))
+        try {
+            store.addItem(big, listOf("Passport-0.png"), staged = staged)
+            fail("the store accepted a page over the device's list budget")
+        } catch (e: WalletV3.TooBig) {
+            // expected
+        }
+        val after = store.treeDir.walk().filter { it.isFile }
+            .associate { it.path to it.readBytes() }
+        assertEquals(before.keys, after.keys)
+        for ((path, bytes) in before) assertTrue(path, bytes.contentEquals(after.getValue(path)))
+        assertFalse(stagedDir.exists())
+        assertEquals(old, store.load().items.single())
+    }
+
+    @Test
+    fun an_accepted_staged_import_lands_in_the_tree() {
+        val store = SyncFixtures.store()
+        val staged = store.stagingSink()
+        val item = store.pipeline().buildItem(WalletFormat.itemIdFor("Doc", listOf("d.png")),
+            "Doc", "2026-08-19T00:00:00Z", 0,
+            listOf(WalletPipeline.PageSource(SyncFixtures.page(), "d.png")), staged, paper = "a5")
+        store.addItem(item, listOf("d.png"), staged = staged)
+        val wallet = store.load()
+        for (id in wallet.assetIds()) assertTrue(id, store.assetFile(id, "dat").isFile)
+        assertFalse(File(store.root, "staging").exists())
+        assertTrue(WalletSyncPlan.build(wallet, store.treeDir).isNotEmpty())
+    }
+
+    /** Fails one path once, then answers OK to everything. */
+    private class FailOnce(val path: String) : WalletTransport {
+        override val name = "fake"
+        override val label = "fake"
+        override val bytesPerSecond = 100_000
+        override val resumesAcrossSessions = false
+        val sentPaths = ArrayList<String>()
+        private var done = false
+        override fun isReady() = true
+        override fun cancel() {}
+        override fun send(job: SendJob, cb: SendCallback) {
+            sentPaths.add(job.relPath)
+            if (job.relPath == path && !done) {
+                done = true
+                cb.onFailed("timeout", retryable = true)
+                return
+            }
+            cb.onConfirmed("ok")
+        }
+    }
+
+    /**
+     * Finding 3: the root is not sent while a list page or chunk failed in this
+     * pass. The next pass sends the chunk, then the root -- no `ERR missing`, no
+     * resend of every list file.
+     */
+    @Test
+    fun the_root_waits_for_a_failed_chunk() {
+        val store = SyncFixtures.store()
+        SyncFixtures.addItem(store, "One")
+        SyncFixtures.addItem(store, "Two", pages = 2)
+        val q = SyncFixtures.queue(store, full = true, board = boardA)
+        q.queueAll()
+        val chunk = q.plan.first { it.key.startsWith(SyncAsset.CHUNK_PREFIX) }
+        val t = FailOnce(chunk.relPath)
+        val e = WalletSyncEngine(SyncFixtures.bytesOf(store), Recorder())
+        e.setQueue(q)
+        e.useTransport(t)
+        e.start()
+
+        val manifests = q.plan.count { it.isManifest }
+        assertEquals(manifests + 1, t.sentPaths.count { it.endsWith(".json") })
+        assertEquals(1, t.sentPaths.count { it == WalletV3.ROOT_REL_PATH })
+        assertTrue(t.sentPaths.indexOf(WalletV3.ROOT_REL_PATH) >
+            t.sentPaths.lastIndexOf(chunk.relPath))
+        assertTrue(q.pending().isEmpty())
+    }
+
+    @Test
+    fun next_holds_the_root_while_a_wanted_list_file_is_failed() {
+        val store = SyncFixtures.store()
+        SyncFixtures.addItem(store, "Passport")
+        val q = SyncFixtures.queue(store, full = true, board = boardA)
+        q.queueAll()
+        for (a in q.plan.filter { it.isListOrChunk }) q.fail(a.key, "timeout")
+        val n = q.next()
+        assertTrue(n != null && !n.isManifest)
+    }
+
+    /** Holds every send after the first [answered] are answered by [answer]. */
+    private class ThenHold(val answer: (String) -> String?) : WalletTransport {
+        override val name = "fake"
+        override val label = "fake"
+        override val bytesPerSecond = 100_000
+        override val resumesAcrossSessions = false
+        val sentPaths = ArrayList<String>()
+        override fun isReady() = true
+        override fun cancel() {}
+        override fun send(job: SendJob, cb: SendCallback) {
+            sentPaths.add(job.relPath)
+            val reply = answer(job.relPath) ?: return // held: the link died
+            if (reply == "OK") cb.onConfirmed("ok") else cb.onFailed(reply, retryable = true)
+        }
+    }
+
+    /**
+     * Finding 4: "resend the root this session" is a session flag. A session that
+     * dies before the root lands leaves the documents usable on the phone, as the
+     * device still lists them.
+     */
+    @Test
+    fun a_session_that_dies_before_the_root_lands_keeps_the_root_confirmed() {
+        val store = SyncFixtures.store()
+        val item = SyncFixtures.addItem(store, "Passport")
+        synced(store, boardA)
+
+        // ERR missing on the root, then the link dies under the first list resend.
+        // The heal persists the ledger; the old code persisted it without the root.
+        var roots = 0
+        val t = ThenHold { path ->
+            when {
+                path == WalletV3.ROOT_REL_PATH && roots++ == 0 -> "ERR missing 0123456789abcdef"
+                path.endsWith(".json") -> null
+                else -> "OK"
+            }
+        }
+        val q = SyncFixtures.queue(store, full = true, board = boardA)
+        q.queueAll()
+        val e = WalletSyncEngine(SyncFixtures.bytesOf(store), Recorder(),
+            persist = { store.saveSyncState(it) })
+        e.setQueue(q)
+        e.useTransport(t)
+        e.start()
+        e.stop("link lost")
+
+        val reloaded = SyncFixtures.queue(store, full = true, board = boardA)
+        reloaded.queueAll()
+        assertTrue(SyncAsset.ROOT_KEY in reloaded.confirmed)
+        val st = reloaded.statusOf(item.id)
+        assertTrue(st.usable)
+        assertNotEquals(SyncState.ERROR, st.state)
+    }
+
+    @Test
+    fun resend_root_makes_it_pending_without_touching_the_ledger() {
+        val store = SyncFixtures.store()
+        val item = SyncFixtures.addItem(store, "Passport")
+        synced(store, boardA)
+        val q = SyncFixtures.queue(store, full = true, board = boardA)
+        q.queueAll()
+        q.resendRoot()
+        assertEquals(listOf(SyncAsset.ROOT_KEY), q.pending().map { it.key })
+        assertTrue(SyncAsset.ROOT_KEY in q.confirmed)
+        assertEquals(SyncState.FULLY_SYNCED, q.statusOf(item.id).state)
+        store.saveSyncState(q)
+        assertTrue(SyncAsset.ROOT_KEY in store.loadState().ledgerOf(boardA).confirmed)
+    }
+
+    /**
+     * Finding 5: retired list pages and chunks leave every board's ledger when the
+     * wallet changes, not only the ledger of the board being synced.
+     */
+    @Test
+    fun an_edit_prunes_retired_list_files_from_every_board() {
+        val store = SyncFixtures.store()
+        val item = SyncFixtures.addItem(store, "Passport")
+        synced(store, boardA)
+        synced(store, boardB)
+        val oldLists = store.loadState().ledgerOf(boardB).confirmed.keys
+            .filter { SyncAsset.isListOrChunkKey(it) }
+        assertTrue(oldLists.isNotEmpty())
+
+        store.rename(item.id, "Passport (renewed)")
+        val files = WalletV3.split(store.load())
+        val live = files.lists.map { SyncAsset.LIST_PREFIX + it.first }.toSet() +
+            files.chunks.map { SyncAsset.CHUNK_PREFIX + it.first }
+        for (b in listOf(boardA, boardB)) {
+            val keys = store.loadState().ledgerOf(b).confirmed.keys
+            assertTrue(b, keys.filter { SyncAsset.isListOrChunkKey(it) }.all { it in live })
+            // Assets are not list files and stay.
+            assertTrue(b, keys.any { !SyncAsset.isListOrChunkKey(it) && it != SyncAsset.ROOT_KEY })
+        }
+    }
+
+    @Test
+    fun a_wallet_that_cannot_split_does_not_wipe_list_confirmations() {
+        val store = SyncFixtures.store()
+        SyncFixtures.addItem(store, "Passport")
+        val q = synced(store, boardA)
+        val lists = q.confirmed.keys.filter { SyncAsset.isListOrChunkKey(it) }
+        assertTrue(lists.isNotEmpty())
+        // What syncQueue builds for a TooBig wallet: an empty plan, the ledger kept.
+        val empty = WalletSyncQueue(emptyList(), q.confirmed, q.errors, board = boardA)
+        store.saveSyncState(empty)
+        assertTrue(store.loadState().ledgerOf(boardA).confirmed.keys.containsAll(lists))
     }
 }

@@ -135,6 +135,7 @@ class WalletSyncEngine(
 
     fun setQueue(q: WalletSyncQueue) {
         queue = q
+        transport?.let { q.assetsOnly = !it.carriesList }
         // A new plan may be a different wallet: an acceptance of the old conflict is
         // not consent to this one.
         conflictAccepted = false
@@ -151,6 +152,7 @@ class WalletSyncEngine(
         transport?.cancel()
         queue.release()
         transport = t
+        if (t != null) queue.assetsOnly = !t.carriesList
         if (running) {
             // Keep the pass count: a switch is not a fresh start, it is the same run
             // on a different pipe.
@@ -195,8 +197,10 @@ class WalletSyncEngine(
         rate.start()
         queue.clearErrors()
         // Every session sends the root, so the device's own check of the card runs
-        // every time (WalletSyncQueue.forgetRoot).
-        queue.forgetRoot()
+        // every time (WalletSyncQueue.resendRoot). A transport that cannot carry the
+        // list sends assets only, and the root stays due for the next Bluetooth run.
+        queue.assetsOnly = !t.carriesList
+        queue.resendRoot()
         val totals = queue.totals()
         listener.onSyncStarted(t.name, totals.pendingAssets, totals.pendingBytes)
         pump()

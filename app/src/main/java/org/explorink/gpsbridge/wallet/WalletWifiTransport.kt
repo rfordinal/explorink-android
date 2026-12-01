@@ -153,8 +153,12 @@ class WalletWifiTransport(
         cancelled = true
     }
 
+    /** `/upload` cannot seal the list; see [send]. */
+    override val carriesList: Boolean get() = false
+
     override fun send(job: SendJob, cb: SendCallback) {
-        // The manifest v3 files are plaintext titles, and only the sealed BLE channel
+        // The engine never hands this transport a list file ([carriesList]); this
+        // refusal is the floor under that. The manifest v3 files are plaintext titles, and only the sealed BLE channel
         // has a device on the other end that encrypts them before they touch the
         // card. `/upload` writes what it gets, so a list file sent here would sit on
         // the card in clear and still not be read (the device opens only its own

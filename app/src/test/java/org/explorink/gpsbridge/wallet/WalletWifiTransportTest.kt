@@ -227,7 +227,8 @@ class WalletWifiTransportTest {
      * Every asset goes over and matches byte for byte; the manifest v3 files never
      * do. `/upload` writes what it is given, and they are plaintext titles only the
      * sealed BLE channel may carry (T-2124). So the documents are on the card and
-     * not listed, and the states say exactly that.
+     * not listed, and the states say exactly that -- without an ERROR: the list was
+     * never offered to this wire, so nothing failed (T-2124 app review, 2).
      */
     @Test
     fun a_whole_wallets_assets_go_over_and_the_list_never_does() {
@@ -238,6 +239,7 @@ class WalletWifiTransportTest {
         q.queueAll()
         val rec = ArrayList<String>()
         val refused = ArrayList<String>()
+        var finished = ""
         val engine = WalletSyncEngine(SyncFixtures.bytesOf(store),
             object : WalletSyncEngine.Listener {
                 override fun onAssetConfirmed(a: SyncAsset, transport: String, detail: String) {
@@ -245,8 +247,11 @@ class WalletWifiTransportTest {
                 }
 
                 override fun onAssetFailed(a: SyncAsset, reason: String) {
-                    if (!a.isManifest) throw AssertionError("${a.key}: $reason")
                     refused.add(a.key)
+                }
+
+                override fun onSyncFinished(confirmed: Int, failed: Int, remaining: Int, reason: String) {
+                    finished = reason
                 }
             }, persist = { store.saveSyncState(it) })
         engine.setQueue(q)
@@ -264,11 +269,75 @@ class WalletWifiTransportTest {
             assertEquals(a.sha256, WalletFormat.sha256Hex(onCard.readBytes()))
         }
         for (m in q.plan.filter { it.isManifest }) assertFalse(card(m.relPath).exists())
-        assertTrue(refused.isNotEmpty())
+        assertTrue(refused.isEmpty())
+        assertTrue(q.pending().isEmpty())
+        assertEquals("everything confirmed", finished)
+        // Not one request for a list file reached the device.
+        assertTrue(device.requests.none { it.contains(".json") })
         // Nothing was left staged.
         assertTrue(card("wallet").walk().none { it.name.endsWith(".part") })
-        assertNotEquals(SyncState.FULLY_SYNCED, q.statusOf(store.load().items[0].id).state)
-        assertFalse(q.statusOf(store.load().items[0].id).usable)
+        val st = q.statusOf(store.load().items[0].id)
+        assertNotEquals(SyncState.FULLY_SYNCED, st.state)
+        assertNotEquals(SyncState.ERROR, st.state)
+        assertFalse(st.usable)
+        // Not failed, so nothing reads ERROR after a reload either.
+        assertTrue(store.loadState().ledgerOf(SyncFixtures.BOARD).errors.isEmpty())
+    }
+
+    /** A Wi-Fi plan holds no manifest file to send (T-2124 app review, 2). */
+    @Test
+    fun a_wifi_queue_has_no_manifest_file_pending() {
+        val store = SyncFixtures.store()
+        SyncFixtures.addItem(store, "Passport")
+        val q = SyncFixtures.queue(store, full = true)
+        q.queueAll()
+        val engine = WalletSyncEngine(SyncFixtures.bytesOf(store), object : WalletSyncEngine.Listener {})
+        engine.setQueue(q)
+        engine.useTransport(transport)
+        assertTrue(q.assetsOnly)
+        assertTrue(q.pending().isNotEmpty())
+        assertTrue(q.pending().none { it.isManifest })
+        assertNull(generateSequence { q.takeNext()?.also { q.confirm(it, "wifi", 0) } }
+            .firstOrNull { it.isManifest })
+    }
+
+    /**
+     * Confirmations from a Wi-Fi run go to the bound board's ledger, so the next
+     * Bluetooth sync sends only the list, and the root the BLE path confirmed
+     * earlier is not forgotten (T-2124 app review, 2).
+     */
+    @Test
+    fun a_wifi_run_credits_the_bound_board() {
+        val store = SyncFixtures.store()
+        val item = SyncFixtures.addItem(store, "Passport")
+        val board = WalletSyncQueue.wifiBoard(SyncFixtures.BOARD.lowercase(), emptyList(), "192.168.4.1")
+        assertEquals(SyncFixtures.BOARD, board)
+        val q = store.syncQueue(board)
+        q.requestFullQuality(item.id)
+        val engine = WalletSyncEngine(SyncFixtures.bytesOf(store),
+            object : WalletSyncEngine.Listener {}, persist = { store.saveSyncState(it) })
+        engine.setQueue(q)
+        engine.useTransport(transport)
+        engine.start()
+
+        assertEquals(SyncFixtures.BOARD, store.loadState().lastBoard)
+        val ble = SyncFixtures.queue(store, full = true, board = SyncFixtures.BOARD)
+        ble.queueAll()
+        assertTrue(ble.pending().isNotEmpty())
+        assertTrue(ble.pending().all { it.isManifest })
+        assertTrue(store.loadState().boards.keys.none { it.startsWith("WIFI:") })
+    }
+
+    @Test
+    fun the_wifi_ledger_key_falls_back_to_the_host_only_when_no_board_is_known() {
+        assertEquals("AA:BB:CC:DD:EE:02",
+            WalletSyncQueue.wifiBoard(null, listOf("aa:bb:cc:dd:ee:02"), "h"))
+        assertEquals("AA:BB:CC:DD:EE:01",
+            WalletSyncQueue.wifiBoard("aa:bb:cc:dd:ee:01", listOf("aa:bb:cc:dd:ee:02"), "h"))
+        // Two paired boards and none connected: which one is a guess, so none.
+        assertEquals("WIFI:h", WalletSyncQueue.wifiBoard(null,
+            listOf("AA:BB:CC:DD:EE:01", "AA:BB:CC:DD:EE:02"), "h"))
+        assertEquals("WIFI:h", WalletSyncQueue.wifiBoard(null, emptyList(), "h"))
     }
 
     @Test

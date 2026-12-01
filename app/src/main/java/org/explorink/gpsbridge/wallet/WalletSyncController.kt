@@ -145,18 +145,22 @@ class WalletSyncController(
      * is used. [then] runs on the main thread once the queue is installed.
      *
      * [session] is true when the queue is built for a sync about to start: the
-     * root's confirmation is dropped so it counts as pending and the session runs
-     * even when nothing else changed, because sending the root is how the device
-     * re-checks the card ([WalletSyncQueue.forgetRoot]; the engine drops it again at
-     * start, for a caller that skips this).
+     * root counts as pending so the session runs even when nothing else changed,
+     * because sending the root is how the device re-checks the card
+     * ([WalletSyncQueue.resendRoot]; the engine sets it again at start, for a
+     * caller that skips this). The ledger keeps the root's confirmation.
+     *
+     * [assetsOnly] is a run over a transport that cannot carry the list (Wi-Fi),
+     * so "nothing pending" is decided without the manifest files.
      */
     fun rebuildPlan(board: String? = engine.queue.board, session: Boolean = false,
-                    then: (() -> Unit)? = null) {
+                    assetsOnly: Boolean = false, then: (() -> Unit)? = null) {
         worker.execute {
             val wallet = store.load()
             val key = board ?: store.loadState().lastBoard
             val queue = store.syncQueue(key)
-            if (session) queue.forgetRoot()
+            if (session) queue.resendRoot()
+            queue.assetsOnly = assetsOnly
             // An empty plan for a wallet with documents is WalletV3.TooBig: a wallet
             // written by an older build that does not fit the device's list files.
             val tooBig = queue.plan.isEmpty() && wallet.items.isNotEmpty()

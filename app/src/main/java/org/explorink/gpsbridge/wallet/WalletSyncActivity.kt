@@ -60,9 +60,6 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
         private const val PREF = "wallet_sync"
         private const val PREF_HOST = "host"
         private const val LOG_LINES = 200
-
-        /** Ledger key of a Wi-Fi sync: the host, since no BLE address names that board. */
-        private const val WIFI_BOARD_PREFIX = "WIFI:"
     }
 
     private lateinit var tvHead: TextView
@@ -178,16 +175,28 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
             startWith(controller.wifiTransport(host), "wifi host=$host")
             return
         }
-        // A Wi-Fi sync can be talking to another board than the one on the radio
-        // (see onWrongPanel), so its ledger is keyed by the host it reaches, not by
-        // a BLE address that would be a guess.
-        controller.rebuildPlan(WIFI_BOARD_PREFIX + host, session = true) {
-            if (controller.engine.queue.pending().isEmpty()) {
-                note(getString(R.string.sync_n_nothing_pending))
+        // Credited to the board the phone is bound to, so the next Bluetooth sync
+        // does not send these assets again; WIFI:<host> only when no board is known
+        // (WalletSyncQueue.wifiBoard, T-2124 app review, 2). Assets only: the list
+        // cannot go over /upload, so the rider is told it still needs Bluetooth.
+        val board = WalletSyncQueue.wifiBoard(bridge?.connectedDeviceAddress(),
+            pairings.devices().keys, host)
+        controller.rebuildPlan(board, session = true, assetsOnly = true) {
+            // Same guard as the BLE path: the screen may be gone by the time the
+            // plan is built (T-2124 app review, 6).
+            if (isDestroyed) return@rebuildPlan
+            val q = controller.engine.queue
+            if (q.pending().isEmpty()) {
+                // Assets all there but the list not confirmed: that is the
+                // Bluetooth half, not "nothing to do".
+                val listLeft = q.plan.any { it.isManifest && !q.isConfirmed(it) }
+                note(getString(if (listLeft) R.string.sync_n_wifi_assets_only
+                               else R.string.sync_n_nothing_pending))
                 return@rebuildPlan
             }
+            note(getString(R.string.sync_n_wifi_assets_only))
             val t = controller.wifiTransport(host)
-            startWith(t, "wifi host=$host")
+            startWith(t, "wifi host=$host (assets only; the list goes over Bluetooth)")
         }
     }
 

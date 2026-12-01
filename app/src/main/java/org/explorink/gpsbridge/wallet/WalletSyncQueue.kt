@@ -53,6 +53,25 @@ class WalletSyncQueue(
     var inFlight: String? = null
         private set
 
+    /**
+     * Send the root again this session, whatever the ledger says. A session flag
+     * and never a dropped ledger entry: the ledger is persisted after every
+     * confirmation, so dropping the root there made a session that died before the
+     * root landed leave every document reading ERROR or not usable on the phone
+     * while the device still listed them (T-2124 app review, 4). Sending reads
+     * this; [statusOf], [totals] and the store read the ledger.
+     */
+    private var rootDue = false
+
+    /**
+     * This run's transport cannot carry the wallet list ([WalletTransport.carriesList]
+     * false: Wi-Fi). Manifest-class files are then not wanted at all -- not sent,
+     * not failed, and not counted as left to do -- so the run moves the assets and
+     * ends clean, and the list waits for Bluetooth (T-2124 app review, 2). Set by
+     * the engine from the transport it is given.
+     */
+    var assetsOnly: Boolean = false
+
     val confirmed: Map<String, ConfirmedAsset> get() = ledger
     val errors: Map<String, String> get() = failures
     val queuedItems: Set<String> get() = wanted
@@ -81,7 +100,7 @@ class WalletSyncQueue(
      * bytes, and every image asset's hash does not.
      */
     private fun isWanted(a: SyncAsset): Boolean {
-        if (a.isManifest) return wanted.isNotEmpty()
+        if (a.isManifest) return !assetsOnly && wanted.isNotEmpty()
         if (a.itemId !in wanted) return false
         // Deferred, not excluded: see `fullQuality`.
         if (a.cls.deferred && a.itemId !in full) return false
@@ -126,6 +145,9 @@ class WalletSyncQueue(
 
     fun isConfirmed(a: SyncAsset): Boolean = ledger[a.key]?.sha256 == a.sha256
 
+    /** Still to go out in this session: unconfirmed, or the root while [rootDue]. */
+    private fun needsSend(a: SyncAsset): Boolean = !isConfirmed(a) || (a.isRoot && rootDue)
+
     /**
      * Record that the **device said** it holds these bytes. The only way an asset
      * ever counts as on the card (brief section 28).
@@ -136,6 +158,7 @@ class WalletSyncQueue(
      */
     fun confirm(a: SyncAsset, transport: String, atMs: Long) {
         ledger[a.key] = ConfirmedAsset(a.sha256, a.bytes, transport, atMs)
+        if (a.isRoot) rootDue = false
         failures.remove(a.key)
         sent.remove(a.key)
         if (inFlight == a.key) inFlight = null
@@ -152,7 +175,8 @@ class WalletSyncQueue(
     }
 
     /**
-     * Forget that this board holds the root, so it goes out again.
+     * Send the root again in this session, even though this board's ledger holds it.
+     * The ledger itself is not touched ([rootDue]).
      *
      * Called at the start of every session ([WalletSyncEngine.start]). The root is
      * the one file the device checks against the card before installing it: every
@@ -162,9 +186,12 @@ class WalletSyncQueue(
      * card swap, a wipe -- and sending the root is what asks. It is a few hundred
      * bytes.
      */
-    fun forgetRoot() {
-        ledger.remove(SyncAsset.ROOT_KEY)
+    fun resendRoot() {
+        rootDue = true
     }
+
+    /** True while the root is due again in this session ([resendRoot]). */
+    val rootResendPending: Boolean get() = rootDue
 
     /**
      * The device said the root reaches a file the card lacks. This board's
@@ -192,15 +219,25 @@ class WalletSyncQueue(
      * than cached, because the plan is rebuilt whenever the wallet changes and a
      * cached queue would be a second source of truth about the same files.
      */
-    fun pending(): List<SyncAsset> = plan.filter { isWanted(it) && !isConfirmed(it) }
+    fun pending(): List<SyncAsset> = plan.filter { isWanted(it) && needsSend(it) }
 
     /**
      * The next asset to send: the first pending one that has not already failed in
      * this run. A failed asset is skipped rather than retried in a tight loop --
      * [WalletSyncEngine] decides when a retry is worth it.
+     *
+     * The root waits while any wanted list page or chunk is still to go, failed
+     * ones included. Sent past a failed chunk, the device answers
+     * `ERR missing <id>`, and that answer drops every list and chunk confirmation
+     * and resends them all: 16 manifest sends instead of 9 for 12 documents with
+     * one transient chunk failure (T-2124 app review, 3). Held back, the next pass
+     * retries the chunk, then the root.
      */
-    fun next(): SyncAsset? = plan.firstOrNull {
-        isWanted(it) && !isConfirmed(it) && it.key !in failures
+    fun next(): SyncAsset? {
+        val listsDue = plan.any { it.isListOrChunk && isWanted(it) && needsSend(it) }
+        return plan.firstOrNull {
+            isWanted(it) && needsSend(it) && it.key !in failures && !(it.isRoot && listsDue)
+        }
     }
 
     fun takeNext(): SyncAsset? {
@@ -436,5 +473,26 @@ class WalletSyncQueue(
             reason != null && MISSING.matches(reason.removePrefix("ERR ").trim())
 
         private val MISSING = Regex("missing [0-9a-f]{16}")
+
+        /**
+         * The ledger key for a Wi-Fi run to [host]: the board the phone is bound to,
+         * in the order [WalletPanelChoice.boardPanel] uses -- the connected board,
+         * else the one paired board -- as an uppercase BLE address, the key the BLE
+         * path and `BoardPanels` use. Only when neither is known, `WIFI:<host>`.
+         *
+         * Keyed by host alone, the assets a Wi-Fi run confirmed were credited to no
+         * board the BLE path ever reads, so the next Bluetooth sync sent them all
+         * again (T-2124 app review, 2). The cost: a host that is not the bound board
+         * credits the wrong ledger. The panel check before the run reads the same
+         * board, and the device's root check on the next Bluetooth sync is the floor.
+         */
+        fun wifiBoard(connectedAddress: String?, pairedAddresses: Collection<String>,
+                      host: String): String {
+            val bound = connectedAddress ?: pairedAddresses.singleOrNull()
+            return bound?.let { WalletLocalState.boardKey(it) } ?: (WIFI_BOARD_PREFIX + host)
+        }
+
+        /** Ledger key prefix of a Wi-Fi run that knows no board. */
+        const val WIFI_BOARD_PREFIX = "WIFI:"
     }
 }
