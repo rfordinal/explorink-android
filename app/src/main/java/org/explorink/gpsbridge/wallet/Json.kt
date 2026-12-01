@@ -35,6 +35,50 @@ object Json {
         return sb.toString()
     }
 
+    /**
+     * CPython `json.dumps(value, separators=(",", ":"))`: the manifest v3 form
+     * (T-2124). No whitespace and no trailing newline, because a list page's or
+     * chunk's file name is `sha256(these bytes)[0:8]` -- one byte of difference
+     * from `tools/walletgen.py` (`compact()`) is a different name, and a device
+     * that holds the file under the other name. Half the old manifest was the
+     * indentation; this is what turns four grey photos into nine per 32 KB.
+     */
+    fun writeCompact(value: Any?): String {
+        val sb = StringBuilder(4096)
+        writeCompactValue(sb, value)
+        return sb.toString()
+    }
+
+    private fun writeCompactValue(sb: StringBuilder, value: Any?) {
+        when (value) {
+            is Map<*, *> -> {
+                sb.append('{')
+                var first = true
+                for ((k, v) in value) {
+                    if (!first) sb.append(',')
+                    first = false
+                    writeString(sb, k as String)
+                    sb.append(':')
+                    writeCompactValue(sb, v)
+                }
+                sb.append('}')
+            }
+            is List<*> -> {
+                sb.append('[')
+                var first = true
+                for (v in value) {
+                    if (!first) sb.append(',')
+                    first = false
+                    writeCompactValue(sb, v)
+                }
+                sb.append(']')
+            }
+            // Scalars are written exactly as the indented form writes them, so the
+            // two forms cannot disagree on a string escape or a number.
+            else -> writeValue(sb, value, 0)
+        }
+    }
+
     private fun writeValue(sb: StringBuilder, value: Any?, depth: Int) {
         when (value) {
             null -> sb.append("null")
