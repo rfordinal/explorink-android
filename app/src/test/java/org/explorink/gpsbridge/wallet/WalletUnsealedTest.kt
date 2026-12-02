@@ -341,6 +341,32 @@ class WalletUnsealedTest {
     }
 
     @Test
+    fun a_wifi_write_inside_a_bluetooth_run_counts_as_wifi_written() {
+        // A Bluetooth run switched to Wi-Fi confirms into the board's own queue
+        // with transport "wifi"; ledgerOf hides it, and the record must still say
+        // what Wi-Fi wrote (T-2124 review round 3).
+        val store = SyncFixtures.store()
+        SyncFixtures.addItem(store, "Passport")
+        val q = SyncFixtures.queue(store, full = true, board = boardA)
+        q.queueAll()
+        val victim = assets(q).first()
+        for (a in q.plan) q.confirm(a, if (a.key == victim.key) "wifi" else "ble", 1_000L)
+        store.saveSyncState(q)
+        assertEquals(setOf(victim.key), store.loadState().wifiWritten())
+    }
+
+    @Test
+    fun a_wanted_wifi_written_file_explains_nothing() {
+        // The phone sends a wanted file again, so it is no reason to spare its
+        // neighbours: the FIT here is the wanted one Wi-Fi wrote.
+        val q = sharedBinQueue(mapOf("8c00000000000002" to ble("8c00000000000002", 1L)),
+            wifiWritten = setOf("0c00000000000001"))
+        q.requestFullQuality("item1")
+        assertEquals(1, q.forgetUnsealed(filterFor("0c00000000000001")))
+        assertTrue(q.pending().any { it.key == "8c00000000000002" })
+    }
+
+    @Test
     fun a_marked_bin_without_a_wanted_neighbour_confirmed_still_drops_nothing_twice() {
         // A report with no mark yet drops; a later one with the mark in place does
         // not touch a fresh Bluetooth confirmation, and a malformed one changes nothing.

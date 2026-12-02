@@ -627,11 +627,21 @@ data class WalletLocalState(
         return BoardLedger(l.confirmed.filterKeys { it !in gone }, l.errors)
     }
 
-    /** Every asset key a Wi-Fi run confirmed on some card: the phone's own `EWA1` there. */
+    /**
+     * Every asset key a Wi-Fi run confirmed on some card: the phone's own `EWA1`
+     * there. Read from the `WIFI:*` ledgers and from any board entry whose
+     * transport is `wifi` (a Bluetooth run switched to Wi-Fi mid-way confirms into
+     * the board's queue), so neither way of writing over Wi-Fi is missed (T-2124
+     * review round 3).
+     */
     fun wifiWritten(): Set<String> {
         val out = HashSet<String>()
         for ((k, l) in boards) {
-            if (k.startsWith(WalletSyncQueue.WIFI_BOARD_PREFIX)) out.addAll(l.confirmed.keys)
+            if (k.startsWith(WalletSyncQueue.WIFI_BOARD_PREFIX)) {
+                out.addAll(l.confirmed.keys)
+            } else {
+                for ((a, c) in l.confirmed) if (c.transport == UNSEALED_TRANSPORT) out.add(a)
+            }
         }
         return out
     }
