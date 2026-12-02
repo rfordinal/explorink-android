@@ -341,11 +341,19 @@ class WalletWifiTransportTest {
         assertTrue(engine.queue.pending().any { it.isRoot })
     }
 
+    /**
+     * The ledger a Wi-Fi run is credited to, as WalletSyncActivity.startWifi builds
+     * it. A Wi-Fi confirmation filed under a board is not read back
+     * (WalletLocalState.overwrittenByWifi), so a test that means "the second Wi-Fi
+     * run" has to use the key the app uses.
+     */
+    private val wifiLedger = WalletSyncQueue.wifiBoard("127.0.0.1")
+
     @Test
     fun a_second_sync_of_an_unchanged_wallet_sends_nothing_at_all() {
         val store = SyncFixtures.store()
         SyncFixtures.addItem(store, "Passport")
-        val q = SyncFixtures.queue(store, full = true)
+        val q = SyncFixtures.queue(store, full = true, board = wifiLedger)
         q.queueAll()
         val engine = WalletSyncEngine(SyncFixtures.bytesOf(store),
             object : WalletSyncEngine.Listener {}, persist = { store.saveSyncState(it) })
@@ -355,7 +363,7 @@ class WalletWifiTransportTest {
         assertTrue(q.pending().all { it.isManifest })
 
         device.requests.clear()
-        val again = SyncFixtures.queue(store, full = true)
+        val again = SyncFixtures.queue(store, full = true, board = wifiLedger)
         assertTrue(again.pending().all { it.isManifest })
         val engine2 = WalletSyncEngine(SyncFixtures.bytesOf(store),
             object : WalletSyncEngine.Listener {})
@@ -372,7 +380,7 @@ class WalletWifiTransportTest {
     fun a_title_never_reaches_the_card_over_wifi() {
         val store = SyncFixtures.store()
         SyncFixtures.addItem(store, "Passport")
-        val q = SyncFixtures.queue(store, full = true)
+        val q = SyncFixtures.queue(store, full = true, board = wifiLedger)
         q.queueAll()
         val e = WalletSyncEngine(SyncFixtures.bytesOf(store),
             object : WalletSyncEngine.Listener {}, persist = { store.saveSyncState(it) })
@@ -384,7 +392,7 @@ class WalletWifiTransportTest {
         store.addItem(wallet.items[0].copy(title = "Passport (renewed)"))
         device.requests.clear()
 
-        val delta = SyncFixtures.queue(store, full = true)
+        val delta = SyncFixtures.queue(store, full = true, board = wifiLedger)
         val e2 = WalletSyncEngine(SyncFixtures.bytesOf(store),
             object : WalletSyncEngine.Listener {}, persist = { store.saveSyncState(it) })
         e2.setQueue(delta)

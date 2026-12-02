@@ -240,7 +240,7 @@ class WalletSyncQueueTest {
         val item = SyncFixtures.addItem(store, "Passport")
         val q = SyncFixtures.queue(store)
         q.queueAll()
-        for (a in q.plan) q.confirm(a, "wifi", 1L)
+        for (a in q.plan) q.confirm(a, "ble", 1L)
         store.saveSyncState(q)
         assertTrue(SyncFixtures.queue(store).pending().isEmpty())
 
@@ -265,7 +265,7 @@ class WalletSyncQueueTest {
         val two = SyncFixtures.addItem(store, "Two")
         val q = SyncFixtures.queue(store)
         q.queueAll()
-        for (a in q.plan) q.confirm(a, "wifi", 1L)
+        for (a in q.plan) q.confirm(a, "ble", 1L)
         store.saveSyncState(q)
 
         // Pages are packed in display order, so a reorder renames the chunk too
@@ -282,7 +282,7 @@ class WalletSyncQueueTest {
         val item = SyncFixtures.addItem(store, "Scan", grey = true)
         val q = SyncFixtures.queue(store)
         q.queueAll()
-        for (a in q.plan) q.confirm(a, "wifi", 1L)
+        for (a in q.plan) q.confirm(a, "ble", 1L)
         store.saveSyncState(q)
 
         // Grey off: the grey assets stay on the card, the device just stops using
@@ -300,7 +300,7 @@ class WalletSyncQueueTest {
         SyncFixtures.addItem(store, "Two pages", pages = 2)
         val q = SyncFixtures.queue(store)
         q.queueAll()
-        for (a in q.plan) q.confirm(a, "wifi", 1L)
+        for (a in q.plan) q.confirm(a, "ble", 1L)
         store.saveSyncState(q)
 
         // Re-render page 2 with different ink. The asset ids are unchanged -- the
@@ -329,7 +329,7 @@ class WalletSyncQueueTest {
         SyncFixtures.addItem(store, "Pass")
         val q = SyncFixtures.queue(store)
         q.queueAll()
-        for (a in q.plan) q.confirm(a, "wifi", 1L)
+        for (a in q.plan) q.confirm(a, "ble", 1L)
         store.saveSyncState(q)
 
         val item = store.load().items[0]

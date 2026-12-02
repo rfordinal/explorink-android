@@ -203,7 +203,14 @@ class WalletBleTransport(
                 generation++
                 clearTimeout()
                 reset()
-                c?.onConfirmed("OK ${s.bytes} ${java.lang.Long.toHexString(s.crc32)}")
+                // The tail goes through to the engine: a root's verdict can carry the
+                // device's list of what it holds unsealed (WalletSyncQueue.forgetUnsealed).
+                if (s.unsealed == TransferFrames.UNSEALED_UNREADABLE) {
+                    android.util.Log.w("WalletBleTransport", "the device's unsealed report did not read: $line")
+                }
+                val tail = s.unsealed?.takeIf { it != TransferFrames.UNSEALED_UNREADABLE }
+                    ?.let { " unsealed $it" } ?: ""
+                c?.onConfirmed("OK ${s.bytes} ${java.lang.Long.toHexString(s.crc32)}$tail")
             }
 
             is TransferFrames.Status.Err -> fail("ERR ${s.reason}", retryable = true)

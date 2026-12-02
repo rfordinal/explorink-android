@@ -39,6 +39,12 @@ class WalletSyncQueue(
      * store ([WalletStore.saveSyncState]).
      */
     val board: String? = null,
+    /**
+     * Asset keys some Wi-Fi run wrote to a card ([WalletLocalState.wifiWritten]):
+     * the phone's own `EWA1`, which no device draws. Read only by
+     * [forgetUnsealed], to tell which file explains a reported bin.
+     */
+    val wifiWritten: Set<String> = emptySet(),
 ) {
 
     private val ledger = LinkedHashMap(confirmed)
@@ -143,7 +149,8 @@ class WalletSyncQueue(
 
     // --- the ledger --------------------------------------------------------
 
-    fun isConfirmed(a: SyncAsset): Boolean = ledger[a.key]?.sha256 == a.sha256
+    fun isConfirmed(a: SyncAsset): Boolean =
+        ledger[a.key]?.let { it.sha256 == a.sha256 && it.transport != UNSEALED_MARK } ?: false
 
     /** Still to go out in this session: unconfirmed, or the root while [rootDue]. */
     private fun needsSend(a: SyncAsset): Boolean = !isConfirmed(a) || (a.isRoot && rootDue)
@@ -203,6 +210,73 @@ class WalletSyncQueue(
         ledger.keys.removeAll { SyncAsset.isListOrChunkKey(it) }
         failures.keys.removeAll { SyncAsset.isListOrChunkKey(it) }
         failures.remove(SyncAsset.ROOT_KEY)
+    }
+
+    /**
+     * The device said, in its answer to the root, which bins of asset ids it holds
+     * a file for that it will not draw (firmware `WalletUnsealed.h`): the phone's
+     * own `EWA1` written past the sealer over Wi-Fi, a card in a reader, a file cut
+     * short. Every confirmation of an asset in a set bin is dropped, so those
+     * assets go again in this pass -- the root goes first, the assets after it.
+     *
+     * Without this nothing ever takes an asset back out of the ledger, and a board
+     * whose card stopped holding what it sealed reads "Sent." while the panel
+     * says "Not sealed here. Send it again", for ever (X3, 2026-12-02, T-2124).
+     *
+     * A bin is coarse on purpose: 128 bins fit one 63-character status line
+     * whatever the card holds. A good asset that shares a bin with a bad one goes
+     * once more, gets sealed again, and the next session's filter no longer has
+     * the bin.
+     *
+     * **The queue is not touched.** Only what the rider still wants is resent; an
+     * item they unqueued (`WalletItemActivity`, "cancel this send") stays
+     * unqueued, and re-queueing it here undid that choice (T-2124 review, app 1).
+     *
+     * **Converging.** A bin stays set for as long as a file the device names is
+     * bad, and a file this phone does not send -- a deferred 1:1 level, an
+     * unqueued document -- stays bad (T-2124 review: firmware 1, app 2). Dropping
+     * the good wanted assets of that bin in every session would resend them for
+     * ever. So a confirmation of an asset this phone will not send is not
+     * dropped but **marked** ([UNSEALED_MARK]): it no longer counts as delivered,
+     * and it records that this board's card holds a bad file in that bin. The next
+     * report that sets the bin finds the mark and leaves the bin's Bluetooth-sealed
+     * assets alone. Two sessions, then quiet. A real bad wanted file that shares a
+     * bin with a marked one is masked until the marked document is sent or
+     * removed; the mark goes when the asset is confirmed again.
+     *
+     * Returns how many confirmations were dropped or marked. A malformed filter
+     * changes nothing.
+     */
+    fun forgetUnsealed(filterHex: String): Int {
+        val bits = parseUnsealedFilter(filterHex) ?: return 0
+        val inBins = plan.filter { !it.isManifest && unsealedBin(it.key).let { b -> b >= 0 && bits.test(b) } }
+        // Bins an earlier report already pinned on a file this phone will not send
+        // (see "Converging" above), read before this report marks anything.
+        // Or by a file this phone wrote over Wi-Fi and will not send over
+        // Bluetooth: it never had a board confirmation to mark (Wi-Fi credits
+        // WIFI:<host>), so the mark alone missed exactly the X3's cause (T-2124
+        // review round 2). Only while this board holds no confirmation of it:
+        // one sealed over Bluetooth since is not that file any more.
+        val explained = inBins.filter {
+            ledger[it.key]?.transport == UNSEALED_MARK ||
+                (!isWanted(it) && it.key in wifiWritten && ledger[it.key] == null)
+        }.mapTo(HashSet()) { unsealedBin(it.key) }
+        var dropped = 0
+        for (a in inBins) {
+            val e = ledger[a.key] ?: continue
+            if (e.transport == UNSEALED_MARK) continue
+            when {
+                // On the card, maybe the bad file, and not something this phone
+                // sends: remembered, and no longer counted as delivered.
+                !isWanted(a) -> ledger[a.key] = e.copy(transport = UNSEALED_MARK)
+                // The bin is already explained by a file the phone will not send;
+                // this one was sealed over Bluetooth and is left alone.
+                unsealedBin(a.key) in explained -> continue
+                else -> ledger.remove(a.key)
+            }
+            dropped++
+        }
+        return dropped
     }
 
     /**
@@ -489,7 +563,51 @@ class WalletSyncQueue(
          */
         fun wifiBoard(host: String): String = WIFI_BOARD_PREFIX + host
 
+        /**
+         * The transport of a ledger entry that is **not** a confirmation: the
+         * device reported this asset's bin unsealed and this phone does not send
+         * the asset ([forgetUnsealed], "Converging"). Kept so the next report of the
+         * same bin is explained; never counted as delivered ([isConfirmed]).
+         */
+        const val UNSEALED_MARK = "unsealed"
+
         /** Ledger key prefix of a Wi-Fi run that knows no board. */
         const val WIFI_BOARD_PREFIX = "WIFI:"
+
+        /**
+         * The filter bin of an asset id: its first byte, low seven bits. The same
+         * number the firmware computes (`WalletUnsealed.h`, `unsealedBin`); -1 for a
+         * key that is not a 16-hex asset id (the root, a list page, a chunk).
+         */
+        fun unsealedBin(key: String): Int {
+            if (!ASSET_ID.matches(key)) return -1
+            return key.substring(0, 2).toInt(16) and 0x7F
+        }
+
+        /** 32 hex digits, byte by byte, bin `b` at bit `b & 7` of byte `b >> 3`. */
+        fun parseUnsealedFilter(hex: String): UnsealedBins? {
+            val hex = hex.lowercase()
+            if (!FILTER.matches(hex)) return null
+            return UnsealedBins(ByteArray(16) { i -> hex.substring(2 * i, 2 * i + 2).toInt(16).toByte() })
+        }
+
+        /** The filter off a root verdict, `OK <bytes> <crc> unsealed <32 hex>`, or null. */
+        fun unsealedOf(detail: String): String? {
+            val parts = detail.trim().split(WHITESPACE)
+            val i = parts.indexOf("unsealed")
+            if (i < 0) return null
+            return parts.getOrNull(i + 1)?.lowercase()?.takeIf { FILTER.matches(it) }
+        }
+
+        private val WHITESPACE = Regex("\\s+")
+
+        private val ASSET_ID = Regex("[0-9a-fA-F]{16}")
+        private val FILTER = Regex("[0-9a-f]{32}")
     }
+}
+
+/** The 128 bins a root verdict names. See [WalletSyncQueue.forgetUnsealed]. */
+class UnsealedBins(private val bytes: ByteArray) {
+    fun test(bin: Int): Boolean =
+        bin in 0..127 && (bytes[bin shr 3].toInt() and (1 shl (bin and 7))) != 0
 }

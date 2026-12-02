@@ -315,6 +315,12 @@ class WalletSyncEngine(
             override fun onConfirmed(detail: String) {
                 if (gen != generation) return
                 queue.confirm(a, t.name, clock())
+                // The root's verdict can say the card holds files this board's
+                // ledger calls delivered and the device will not draw. Dropped
+                // before the persist, so a kill here does not keep the lie.
+                if (a.isRoot) {
+                    WalletSyncQueue.unsealedOf(detail)?.let { queue.forgetUnsealed(it) }
+                }
                 rate.confirmed(a.bytes)
                 confirmedThisRun++
                 persist(queue)
