@@ -255,6 +255,8 @@ class WalletBleTransportTest {
         val r = send(t, "wallet/index.json", ByteArray(150) { 7 })
         assertNull(r.failed)
         assertNull(WalletSyncQueue.unsealedOf(r.confirmed!!))
+        // Nothing of the bad tail reaches the detail the engine reads.
+        assertFalse(r.confirmed!!, r.confirmed!!.contains("unsealed"))
     }
 
     @Test

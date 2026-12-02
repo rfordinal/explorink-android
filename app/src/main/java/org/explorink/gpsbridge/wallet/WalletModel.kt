@@ -627,6 +627,15 @@ data class WalletLocalState(
         return BoardLedger(l.confirmed.filterKeys { it !in gone }, l.errors)
     }
 
+    /** Every asset key a Wi-Fi run confirmed on some card: the phone's own `EWA1` there. */
+    fun wifiWritten(): Set<String> {
+        val out = HashSet<String>()
+        for ((k, l) in boards) {
+            if (k.startsWith(WalletSyncQueue.WIFI_BOARD_PREFIX)) out.addAll(l.confirmed.keys)
+        }
+        return out
+    }
+
     /**
      * The keys of [l] a Wi-Fi upload made untrue (T-2124, half (c)).
      *

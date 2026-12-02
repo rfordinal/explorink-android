@@ -168,8 +168,10 @@ class WalletStore(
         } catch (e: WalletV3.TooBig) {
             emptyList()
         }
+        val wifi = if (key == null || key.startsWith(WalletSyncQueue.WIFI_BOARD_PREFIX)) emptySet()
+            else state.wifiWritten()
         return WalletSyncQueue(plan, ledger.confirmed, ledger.errors, state.queued,
-            state.fullQuality, key)
+            state.fullQuality, key, wifi)
     }
 
     fun assetFile(assetId: String, ext: String): File =

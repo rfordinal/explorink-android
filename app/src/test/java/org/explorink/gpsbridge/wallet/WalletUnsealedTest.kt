@@ -241,19 +241,22 @@ class WalletUnsealedTest {
     // --- converging: a bad file the phone will not send -----------------------
 
     /** Two assets of one item in one bin (0x0c): a wanted FIT, a deferred 1:1. */
-    private fun sharedBinQueue(confirmed: Map<String, ConfirmedAsset>): WalletSyncQueue {
+    private fun sharedBinQueue(confirmed: Map<String, ConfirmedAsset>,
+                               wifiWritten: Set<String> = emptySet()): WalletSyncQueue {
         fun a(key: String, cls: SyncClass, order: Long) = SyncAsset(key, "item1", "p0", cls,
             "wallet/${key.take(2)}/$key.dat", 100, "sha-$key", order)
         val plan = listOf(a("0c00000000000001", SyncClass.FIT, 1), a("8c00000000000002", SyncClass.ONE_TO_ONE, 2))
-        return WalletSyncQueue(plan, confirmed, queued = setOf("item1"), board = boardA)
+        return WalletSyncQueue(plan, confirmed, queued = setOf("item1"), board = boardA,
+            wifiWritten = wifiWritten)
     }
 
     private fun ble(key: String, at: Long) = ConfirmedAsset("sha-$key", 100, "ble", at)
 
     @Test
     fun a_bad_file_the_phone_will_not_send_stops_costing_resends_after_one_session() {
-        // The deferred 1:1 level is on the card as EWA1 (an old Wi-Fi run). The
-        // phone will not send it, so the device keeps naming its bin -- and its
+        // The deferred 1:1 level was sealed over Bluetooth once, then went bad on
+        // the card (a card reader). The phone will not send it, so the device keeps
+        // naming its bin -- and its
         // good FIT neighbour in that bin was resent in every session, for ever
         // (T-2124 review, firmware 1).
         val filter = filterFor("0c00000000000001")
@@ -295,6 +298,46 @@ class WalletUnsealedTest {
         assertTrue(deferred in again.pending())
         again.confirm(deferred, "ble", 3_000L)
         assertTrue(again.isConfirmed(deferred))
+    }
+
+    @Test
+    fun a_wifi_written_file_the_phone_will_not_send_explains_its_bin_at_once() {
+        // The X3's own cause, for a level the rider no longer sends: full quality
+        // on, a Wi-Fi run wrote the 1:1 as the phone's EWA1, full quality off. That
+        // file never has a board confirmation to mark (Wi-Fi credits WIFI:<host>),
+        // so the good FIT sharing its bin was resent in every Bluetooth session
+        // (T-2124 review round 2, measured [1, 1, 1]).
+        val filter = filterFor("0c00000000000001")
+        val resends = (1..3).map {
+            val q = sharedBinQueue(mapOf("0c00000000000001" to ble("0c00000000000001", 1L)),
+                wifiWritten = setOf("8c00000000000002"))
+            q.forgetUnsealed(filter)
+            q.pending().size
+        }
+        assertEquals(listOf(0, 0, 0), resends)
+    }
+
+    @Test
+    fun a_wifi_written_file_sealed_since_over_bluetooth_explains_nothing() {
+        // The Wi-Fi record is old news once this board confirmed the file over
+        // Bluetooth: the bin then points at something else, and the FIT goes.
+        val q = sharedBinQueue(mapOf(
+            "0c00000000000001" to ble("0c00000000000001", 1L),
+            "8c00000000000002" to ble("8c00000000000002", 5L)),
+            wifiWritten = setOf("8c00000000000002"))
+        q.forgetUnsealed(filterFor("0c00000000000001"))
+        assertEquals(listOf("0c00000000000001"), q.pending().map { it.key })
+    }
+
+    @Test
+    fun the_store_hands_a_board_queue_what_wifi_wrote_and_a_wifi_queue_nothing() {
+        val store = SyncFixtures.store()
+        SyncFixtures.addItem(store, "Passport")
+        val q = confirmAll(store, boardA, "ble", 1_000L)
+        val victim = assets(q).first()
+        confirmAll(store, wifi, "wifi", 2_000L, only = { it.key == victim.key })
+        assertEquals(setOf(victim.key), SyncFixtures.queue(store, board = boardA).wifiWritten)
+        assertTrue(SyncFixtures.queue(store, board = wifi).wifiWritten.isEmpty())
     }
 
     @Test

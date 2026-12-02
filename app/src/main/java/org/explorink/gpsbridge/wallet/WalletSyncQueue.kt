@@ -39,6 +39,12 @@ class WalletSyncQueue(
      * store ([WalletStore.saveSyncState]).
      */
     val board: String? = null,
+    /**
+     * Asset keys some Wi-Fi run wrote to a card ([WalletLocalState.wifiWritten]):
+     * the phone's own `EWA1`, which no device draws. Read only by
+     * [forgetUnsealed], to tell which file explains a reported bin.
+     */
+    val wifiWritten: Set<String> = emptySet(),
 ) {
 
     private val ledger = LinkedHashMap(confirmed)
@@ -246,8 +252,15 @@ class WalletSyncQueue(
         val inBins = plan.filter { !it.isManifest && unsealedBin(it.key).let { b -> b >= 0 && bits.test(b) } }
         // Bins an earlier report already pinned on a file this phone will not send
         // (see "Converging" above), read before this report marks anything.
-        val explained = inBins.filter { ledger[it.key]?.transport == UNSEALED_MARK }
-            .mapTo(HashSet()) { unsealedBin(it.key) }
+        // Or by a file this phone wrote over Wi-Fi and will not send over
+        // Bluetooth: it never had a board confirmation to mark (Wi-Fi credits
+        // WIFI:<host>), so the mark alone missed exactly the X3's cause (T-2124
+        // review round 2). Only while this board holds no confirmation of it:
+        // one sealed over Bluetooth since is not that file any more.
+        val explained = inBins.filter {
+            ledger[it.key]?.transport == UNSEALED_MARK ||
+                (!isWanted(it) && it.key in wifiWritten && ledger[it.key] == null)
+        }.mapTo(HashSet()) { unsealedBin(it.key) }
         var dropped = 0
         for (a in inBins) {
             val e = ledger[a.key] ?: continue
