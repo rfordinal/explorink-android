@@ -147,7 +147,13 @@ object TransferFrames {
         data class Ready(val totalLen: Int) : Status()
 
         /** `OK <bytes> <crc32hex>` -- landed, CRC verified, renamed into place. */
-        data class Ok(val bytes: Int, val crc32: Long) : Status()
+        /**
+         * [unsealed] is the 32-hex filter a wallet root's `OK` carries when the card
+         * holds files the phone has to send again (firmware `WalletUnsealed.h`,
+         * T-2124). Null on every other `OK`, and on a root from a firmware that
+         * never says it.
+         */
+        data class Ok(val bytes: Int, val crc32: Long, val unsealed: String? = null) : Status()
 
         /** `ERR <reason>` -- terminal for that transfer; the device already cleaned up. */
         data class Err(val reason: String) : Status()
@@ -156,6 +162,12 @@ object TransferFrames {
         data class Unknown(val line: String) : Status()
     }
 
+    private val UNSEALED_FILTER = Regex("[0-9a-f]{32}")
+    private val WHITESPACE = Regex("\\s+")
+
+    /** [Status.Ok.unsealed] when the device said "unsealed" and the filter did not read. */
+    const val UNSEALED_UNREADABLE = "unreadable"
+
     fun parseStatus(line: String): Status {
         val t = line.trim()
         return when {
@@ -163,10 +175,20 @@ object TransferFrames {
                 ?.let { Status.Ready(it) } ?: Status.Unknown(t)
 
             t.startsWith("OK ") -> {
-                val parts = t.removePrefix("OK ").trim().split(' ')
+                val parts = t.removePrefix("OK ").trim().split(WHITESPACE)
                 val bytes = parts.getOrNull(0)?.toIntOrNull()
                 val crc = parts.getOrNull(1)?.toLongOrNull(16)
-                if (bytes != null && crc != null) Status.Ok(bytes, crc) else Status.Unknown(t)
+                // Extra fields are read only if they are the one this app knows; an
+                // older app reads the first two and ignores the rest, which is why the
+                // device could add a tail at all. A tail that says "unsealed" and
+                // carries no filter this app can read is kept as UNREADABLE rather
+                // than dropped: dropping it silently is the "Sent." bug again, so
+                // the transport logs it (T-2124 review, app 5).
+                val unsealed = if (parts.getOrNull(2) == "unsealed") {
+                    parts.getOrNull(3)?.lowercase()?.takeIf { UNSEALED_FILTER.matches(it) }
+                        ?: UNSEALED_UNREADABLE
+                } else null
+                if (bytes != null && crc != null) Status.Ok(bytes, crc, unsealed) else Status.Unknown(t)
             }
 
             t.startsWith("ERR ") -> Status.Err(t.removePrefix("ERR ").trim())

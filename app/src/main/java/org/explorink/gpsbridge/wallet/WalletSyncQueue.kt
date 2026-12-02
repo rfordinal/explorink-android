@@ -31,6 +31,20 @@ class WalletSyncQueue(
      * and can never claim `fully synced`, which is what a state is for.
      */
     fullQuality: Set<String> = emptySet(),
+    /**
+     * The board this ledger is about: its BLE address, uppercase, the key
+     * `BoardPanels` uses -- or null when no board is known. A confirmation is a
+     * fact about one card, so [confirmed] must be that board's own
+     * ([WalletLocalState.ledgerOf]); the queue only carries the key back to the
+     * store ([WalletStore.saveSyncState]).
+     */
+    val board: String? = null,
+    /**
+     * Asset keys some Wi-Fi run wrote to a card ([WalletLocalState.wifiWritten]):
+     * the phone's own `EWA1`, which no device draws. Read only by
+     * [forgetUnsealed], to tell which file explains a reported bin.
+     */
+    val wifiWritten: Set<String> = emptySet(),
 ) {
 
     private val ledger = LinkedHashMap(confirmed)
@@ -44,6 +58,25 @@ class WalletSyncQueue(
     /** The asset a transport is working on right now, or null. */
     var inFlight: String? = null
         private set
+
+    /**
+     * Send the root again this session, whatever the ledger says. A session flag
+     * and never a dropped ledger entry: the ledger is persisted after every
+     * confirmation, so dropping the root there made a session that died before the
+     * root landed leave every document reading ERROR or not usable on the phone
+     * while the device still listed them (T-2124 app review, 4). Sending reads
+     * this; [statusOf], [totals] and the store read the ledger.
+     */
+    private var rootDue = false
+
+    /**
+     * This run's transport cannot carry the wallet list ([WalletTransport.carriesList]
+     * false: Wi-Fi). Manifest-class files are then not wanted at all -- not sent,
+     * not failed, and not counted as left to do -- so the run moves the assets and
+     * ends clean, and the list waits for Bluetooth (T-2124 app review, 2). Set by
+     * the engine from the transport it is given.
+     */
+    var assetsOnly: Boolean = false
 
     val confirmed: Map<String, ConfirmedAsset> get() = ledger
     val errors: Map<String, String> get() = failures
@@ -65,14 +98,15 @@ class WalletSyncQueue(
     }
 
     /**
-     * The manifest rides along with any queued item and is never queued on its own.
+     * The manifest files ride along with any queued item and are never queued on
+     * their own.
      *
-     * It is also the reason a title change costs one small upload and nothing else
-     * (brief section 40): the manifest is a file like any other, its hash changes
-     * when the title does, and every image asset's hash does not.
+     * They are also the reason a title change costs a small upload and nothing else
+     * (brief section 40): the list page and the root holding that title get new
+     * bytes, and every image asset's hash does not.
      */
     private fun isWanted(a: SyncAsset): Boolean {
-        if (a.isManifest) return wanted.isNotEmpty()
+        if (a.isManifest) return !assetsOnly && wanted.isNotEmpty()
         if (a.itemId !in wanted) return false
         // Deferred, not excluded: see `fullQuality`.
         if (a.cls.deferred && a.itemId !in full) return false
@@ -115,7 +149,11 @@ class WalletSyncQueue(
 
     // --- the ledger --------------------------------------------------------
 
-    fun isConfirmed(a: SyncAsset): Boolean = ledger[a.key]?.sha256 == a.sha256
+    fun isConfirmed(a: SyncAsset): Boolean =
+        ledger[a.key]?.let { it.sha256 == a.sha256 && it.transport != UNSEALED_MARK } ?: false
+
+    /** Still to go out in this session: unconfirmed, or the root while [rootDue]. */
+    private fun needsSend(a: SyncAsset): Boolean = !isConfirmed(a) || (a.isRoot && rootDue)
 
     /**
      * Record that the **device said** it holds these bytes. The only way an asset
@@ -127,6 +165,7 @@ class WalletSyncQueue(
      */
     fun confirm(a: SyncAsset, transport: String, atMs: Long) {
         ledger[a.key] = ConfirmedAsset(a.sha256, a.bytes, transport, atMs)
+        if (a.isRoot) rootDue = false
         failures.remove(a.key)
         sent.remove(a.key)
         if (inFlight == a.key) inFlight = null
@@ -142,6 +181,111 @@ class WalletSyncQueue(
         failures.clear()
     }
 
+    /**
+     * Send the root again in this session, even though this board's ledger holds it.
+     * The ledger itself is not touched ([rootDue]).
+     *
+     * Called at the start of every session ([WalletSyncEngine.start]). The root is
+     * the one file the device checks against the card before installing it: every
+     * list page and chunk it reaches must be there, or the answer is
+     * `ERR missing <id>` and the old list stays (`docs/tasks/T-2124.md`, "Phone
+     * sync"). A card can lose a file behind this phone's back -- another phone, a
+     * card swap, a wipe -- and sending the root is what asks. It is a few hundred
+     * bytes.
+     */
+    fun resendRoot() {
+        rootDue = true
+    }
+
+    /** True while the root is due again in this session ([resendRoot]). */
+    val rootResendPending: Boolean get() = rootDue
+
+    /**
+     * The device said the root reaches a file the card lacks. This board's
+     * ledger is wrong about some list page or chunk and the answer names only
+     * one, so every one of them is forgotten and resent, and the root's failure
+     * is cleared so it goes after them in the same pass.
+     */
+    fun forgetListsAndChunks() {
+        ledger.keys.removeAll { SyncAsset.isListOrChunkKey(it) }
+        failures.keys.removeAll { SyncAsset.isListOrChunkKey(it) }
+        failures.remove(SyncAsset.ROOT_KEY)
+    }
+
+    /**
+     * The device said, in its answer to the root, which bins of asset ids it holds
+     * a file for that it will not draw (firmware `WalletUnsealed.h`): the phone's
+     * own `EWA1` written past the sealer over Wi-Fi, a card in a reader, a file cut
+     * short. Every confirmation of an asset in a set bin is dropped, so those
+     * assets go again in this pass -- the root goes first, the assets after it.
+     *
+     * Without this nothing ever takes an asset back out of the ledger, and a board
+     * whose card stopped holding what it sealed reads "Sent." while the panel
+     * says "Not sealed here. Send it again", for ever (X3, 2026-12-02, T-2124).
+     *
+     * A bin is coarse on purpose: 128 bins fit one 63-character status line
+     * whatever the card holds. A good asset that shares a bin with a bad one goes
+     * once more, gets sealed again, and the next session's filter no longer has
+     * the bin.
+     *
+     * **The queue is not touched.** Only what the rider still wants is resent; an
+     * item they unqueued (`WalletItemActivity`, "cancel this send") stays
+     * unqueued, and re-queueing it here undid that choice (T-2124 review, app 1).
+     *
+     * **Converging.** A bin stays set for as long as a file the device names is
+     * bad, and a file this phone does not send -- a deferred 1:1 level, an
+     * unqueued document -- stays bad (T-2124 review: firmware 1, app 2). Dropping
+     * the good wanted assets of that bin in every session would resend them for
+     * ever. So a confirmation of an asset this phone will not send is not
+     * dropped but **marked** ([UNSEALED_MARK]): it no longer counts as delivered,
+     * and it records that this board's card holds a bad file in that bin. The next
+     * report that sets the bin finds the mark and leaves the bin's Bluetooth-sealed
+     * assets alone. Two sessions, then quiet. A real bad wanted file that shares a
+     * bin with a marked one is masked until the marked document is sent or
+     * removed; the mark goes when the asset is confirmed again.
+     *
+     * Returns how many confirmations were dropped or marked. A malformed filter
+     * changes nothing.
+     */
+    fun forgetUnsealed(filterHex: String): Int {
+        val bits = parseUnsealedFilter(filterHex) ?: return 0
+        val inBins = plan.filter { !it.isManifest && unsealedBin(it.key).let { b -> b >= 0 && bits.test(b) } }
+        // Bins an earlier report already pinned on a file this phone will not send
+        // (see "Converging" above), read before this report marks anything.
+        // Or by a file this phone wrote over Wi-Fi and will not send over
+        // Bluetooth: it never had a board confirmation to mark (Wi-Fi credits
+        // WIFI:<host>), so the mark alone missed exactly the X3's cause (T-2124
+        // review round 2). Only while this board holds no confirmation of it:
+        // one sealed over Bluetooth since is not that file any more.
+        val explained = inBins.filter {
+            ledger[it.key]?.transport == UNSEALED_MARK ||
+                (!isWanted(it) && it.key in wifiWritten && ledger[it.key] == null)
+        }.mapTo(HashSet()) { unsealedBin(it.key) }
+        var dropped = 0
+        for (a in inBins) {
+            val e = ledger[a.key] ?: continue
+            if (e.transport == UNSEALED_MARK) continue
+            when {
+                // On the card, maybe the bad file, and not something this phone
+                // sends: remembered, and no longer counted as delivered.
+                !isWanted(a) -> ledger[a.key] = e.copy(transport = UNSEALED_MARK)
+                // The bin is already explained by a file the phone will not send;
+                // this one was sealed over Bluetooth and is left alone.
+                unsealedBin(a.key) in explained -> continue
+                else -> ledger.remove(a.key)
+            }
+            dropped++
+        }
+        return dropped
+    }
+
+    /**
+     * True when the device refused a manifest file for its size or its memory.
+     * Sending again does not fix either, so the screen says what does (remove a
+     * document) instead of "N parts did not arrive".
+     */
+    fun listRefused(): Boolean = plan.any { it.isManifest && isListRefusal(failures[it.key]) }
+
     // --- what to send next -------------------------------------------------
 
     /**
@@ -149,15 +293,25 @@ class WalletSyncQueue(
      * than cached, because the plan is rebuilt whenever the wallet changes and a
      * cached queue would be a second source of truth about the same files.
      */
-    fun pending(): List<SyncAsset> = plan.filter { isWanted(it) && !isConfirmed(it) }
+    fun pending(): List<SyncAsset> = plan.filter { isWanted(it) && needsSend(it) }
 
     /**
      * The next asset to send: the first pending one that has not already failed in
      * this run. A failed asset is skipped rather than retried in a tight loop --
      * [WalletSyncEngine] decides when a retry is worth it.
+     *
+     * The root waits while any wanted list page or chunk is still to go, failed
+     * ones included. Sent past a failed chunk, the device answers
+     * `ERR missing <id>`, and that answer drops every list and chunk confirmation
+     * and resends them all: 16 manifest sends instead of 9 for 12 documents with
+     * one transient chunk failure (T-2124 app review, 3). Held back, the next pass
+     * retries the chunk, then the root.
      */
-    fun next(): SyncAsset? = plan.firstOrNull {
-        isWanted(it) && !isConfirmed(it) && it.key !in failures
+    fun next(): SyncAsset? {
+        val listsDue = plan.any { it.isListOrChunk && isWanted(it) && needsSend(it) }
+        return plan.firstOrNull {
+            isWanted(it) && needsSend(it) && it.key !in failures && !(it.isRoot && listsDue)
+        }
     }
 
     fun takeNext(): SyncAsset? {
@@ -198,7 +352,11 @@ class WalletSyncQueue(
      */
     fun statusOf(itemId: String): ItemStatus {
         val mine = plan.filter { it.itemId == itemId }
-        val manifest = plan.firstOrNull { it.isManifest }
+        // The root alone decides "listed": the device installs a root only after it
+        // has checked every list page and chunk that root reaches is on the card
+        // (firmware `WalletManifestInstall.cpp`), so a confirmed root implies the
+        // rest. A root that is absent from the plan means an empty plan.
+        val manifest = plan.firstOrNull { it.isRoot }
         val manifestOk = manifest == null || isConfirmed(manifest)
 
         var confirmedCount = 0
@@ -220,13 +378,14 @@ class WalletSyncQueue(
                 if (isConfirmed(a)) usableConfirmed++
             }
         }
-        if (manifest != null && manifest.key in failures && itemId in wanted) failedCount++
+        if (itemId in wanted && plan.any { it.isManifest && it.key in failures }) failedCount++
 
         val allOk = manifestOk && mine.isNotEmpty() && confirmedCount == mine.size
         val usable = manifestOk && usableConfirmed == usableTotal && usableTotal > 0
         val running = inFlight != null &&
             (plan.firstOrNull { it.key == inFlight }?.itemId == itemId ||
-                (inFlight == SyncAsset.MANIFEST_KEY && itemId in wanted))
+                ((inFlight == SyncAsset.ROOT_KEY || SyncAsset.isListOrChunkKey(inFlight!!)) &&
+                    itemId in wanted))
 
         val state = when {
             allOk -> SyncState.FULLY_SYNCED
@@ -318,10 +477,10 @@ class WalletSyncQueue(
         val failedAssets: Int,
         val totalBytes: Long,
         val confirmedBytes: Long,
-        /** Manifest, FIT and every verified code confirmed. */
+        /** Root, FIT and every verified code confirmed. */
         val usable: Boolean,
         /**
-         * True when the wallet's manifest as it stands on disk has been confirmed.
+         * True when the wallet's root as the phone would send it now has been confirmed.
          *
          * It is a **wallet-wide** fact carried on every item because it decides each
          * item's state: importing any document rewrites the manifest, so a document
@@ -369,4 +528,86 @@ class WalletSyncQueue(
             get() = if (totalBytes <= 0L) 0f
             else ((confirmedBytes + inFlightBytes).toFloat() / totalBytes).coerceIn(0f, 1f)
     }
+
+    companion object {
+        /**
+         * `ERR manifest too big` or `ERR oom` (firmware `WalletManifestIngest.h`,
+         * `manifestIngestReason`). The edit-time budget ([WalletStore]) should make
+         * the first impossible; `oom` is a board with too little heap for one 8 KB
+         * file, which sending again in the same state does not fix either.
+         */
+        fun isListRefusal(reason: String?): Boolean {
+            if (reason == null) return false
+            val r = reason.removePrefix("ERR ").trim()
+            return r == "manifest too big" || r == "oom"
+        }
+
+        /** `ERR missing <16 hex>`: the root reaches a file the card does not hold. */
+        fun isMissingRefusal(reason: String?): Boolean =
+            reason != null && MISSING.matches(reason.removePrefix("ERR ").trim())
+
+        private val MISSING = Regex("missing [0-9a-f]{16}")
+
+        /**
+         * The ledger key for a Wi-Fi run to [host]: `WIFI:<host>`, never a board.
+         *
+         * Every board answers on the same default host, and `/api/status` names no
+         * Bluetooth address, so nothing tells the phone which board's access point
+         * it is on. Crediting the connected or the one paired board (round 1 of the
+         * T-2124 app review) credited board A for assets sent to board B whenever
+         * the phone sat on B's network, and A then listed documents whose pages it
+         * never got: the device's root check covers list pages and chunks, not
+         * assets (round 2, 2). The cost of the safe key: the next Bluetooth sync to
+         * that board sends those assets again. A board identity in `/api/status`
+         * would let the run credit the right ledger; that is an open item.
+         */
+        fun wifiBoard(host: String): String = WIFI_BOARD_PREFIX + host
+
+        /**
+         * The transport of a ledger entry that is **not** a confirmation: the
+         * device reported this asset's bin unsealed and this phone does not send
+         * the asset ([forgetUnsealed], "Converging"). Kept so the next report of the
+         * same bin is explained; never counted as delivered ([isConfirmed]).
+         */
+        const val UNSEALED_MARK = "unsealed"
+
+        /** Ledger key prefix of a Wi-Fi run that knows no board. */
+        const val WIFI_BOARD_PREFIX = "WIFI:"
+
+        /**
+         * The filter bin of an asset id: its first byte, low seven bits. The same
+         * number the firmware computes (`WalletUnsealed.h`, `unsealedBin`); -1 for a
+         * key that is not a 16-hex asset id (the root, a list page, a chunk).
+         */
+        fun unsealedBin(key: String): Int {
+            if (!ASSET_ID.matches(key)) return -1
+            return key.substring(0, 2).toInt(16) and 0x7F
+        }
+
+        /** 32 hex digits, byte by byte, bin `b` at bit `b & 7` of byte `b >> 3`. */
+        fun parseUnsealedFilter(hex: String): UnsealedBins? {
+            val hex = hex.lowercase()
+            if (!FILTER.matches(hex)) return null
+            return UnsealedBins(ByteArray(16) { i -> hex.substring(2 * i, 2 * i + 2).toInt(16).toByte() })
+        }
+
+        /** The filter off a root verdict, `OK <bytes> <crc> unsealed <32 hex>`, or null. */
+        fun unsealedOf(detail: String): String? {
+            val parts = detail.trim().split(WHITESPACE)
+            val i = parts.indexOf("unsealed")
+            if (i < 0) return null
+            return parts.getOrNull(i + 1)?.lowercase()?.takeIf { FILTER.matches(it) }
+        }
+
+        private val WHITESPACE = Regex("\\s+")
+
+        private val ASSET_ID = Regex("[0-9a-fA-F]{16}")
+        private val FILTER = Regex("[0-9a-f]{32}")
+    }
+}
+
+/** The 128 bins a root verdict names. See [WalletSyncQueue.forgetUnsealed]. */
+class UnsealedBins(private val bytes: ByteArray) {
+    fun test(bin: Int): Boolean =
+        bin in 0..127 && (bytes[bin shr 3].toInt() and (1 shl (bin and 7))) != 0
 }

@@ -115,6 +115,8 @@ object WalletImporter {
         }
         Log.i(TAG, "import for panel ${panel.name} ${panel.sizeLabel}" +
             if (boardPanel == null) " (no board has said; default kept)" else " (the board's own answer)")
+        // Staged, not written into the tree: see WalletStore.stagingSink.
+        val staged = store.stagingSink()
         return try {
             val loaded = ArrayList<ImageImport.Loaded>(uris.size)
             for (uri in uris) {
@@ -149,7 +151,7 @@ object WalletImporter {
                 createdAt = isoNow(),
                 sortOrder = 0,
                 sources = sources,
-                sink = store.sink(),
+                sink = staged,
                 paper = "auto",
                 progress = { done, total ->
                     val perPage = maxOf(1, total / sources.size)
@@ -157,14 +159,25 @@ object WalletImporter {
                     onProgress(Progress(page, sources.size, done, total))
                 },
             )
-            val wallet = store.addItem(item, names, panel)
+            val wallet = store.addItem(item, names, panel, staged)
             Log.i(TAG, "imported ${item.id} '${item.title}': ${item.pageCount} pages, " +
                 "${item.assetCount} assets, ${item.rawBytes} B raw, " +
                 (if (grey) "grey" else "1bpp") + ", tone=${effectiveTone.key}")
             Outcome.Ok(item, wallet, System.currentTimeMillis() - started)
+        } catch (e: WalletV3.TooBig) {
+            // Nothing written: the new assets were staged outside the tree, and the
+            // store refused the edit before moving any of them in, so a document this
+            // one would replace is untouched (T-2124 app review, 1). Said in the
+            // rider's words, not the byte count.
+            Log.w(TAG, "import refused: ${e.message}")
+            Outcome.Failed(context.getString(org.explorink.gpsbridge.R.string.wallet_too_big))
         } catch (t: Throwable) {
             Log.w(TAG, "import failed", t)
             Outcome.Failed(t.message ?: t.javaClass.simpleName)
+        } finally {
+            // A decode or render that threw half way leaves staged files nobody
+            // will move in.
+            staged.discard()
         }
     }
 

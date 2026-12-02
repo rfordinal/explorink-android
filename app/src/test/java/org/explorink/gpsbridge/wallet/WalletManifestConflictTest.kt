@@ -199,8 +199,8 @@ class WalletManifestConflictTest {
         assertEquals(ManifestKind.CLEARTEXT, store.treeKind())
         assertEquals(ManifestKind.CLEARTEXT, store.load().manifestKind)
         assertEquals(WalletFormat.MANIFEST_CLEAR_NAME, store.manifestFile.name)
+        // What goes to the card is the v3 root whatever the tree's kind (T-2124).
         val plan = WalletSyncPlan.build(store.load(), store.treeDir)
-        assertEquals("wallet/${WalletFormat.MANIFEST_CLEAR_NAME}",
-            plan.first { it.isManifest }.relPath)
+        assertEquals(WalletV3.ROOT_REL_PATH, plan.first { it.isRoot }.relPath)
     }
 }

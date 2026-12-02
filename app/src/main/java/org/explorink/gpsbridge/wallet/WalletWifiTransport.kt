@@ -153,7 +153,24 @@ class WalletWifiTransport(
         cancelled = true
     }
 
+    /** `/upload` cannot seal the list; see [send]. */
+    override val carriesList: Boolean get() = false
+
     override fun send(job: SendJob, cb: SendCallback) {
+        // The engine never hands this transport a list file ([carriesList]); this
+        // refusal is the floor under that. The manifest v3 files are plaintext titles, and only the sealed BLE channel
+        // has a device on the other end that encrypts them before they touch the
+        // card. `/upload` writes what it gets, so a list file sent here would sit on
+        // the card in clear and still not be read (the device opens only its own
+        // sealed `index.enc`). Refused before a byte moves (T-2124). Retryable, so
+        // the engine skips it and the assets still go; the documents then read as
+        // not listed, which is the truth.
+        if (job.relPath.startsWith("wallet/") && job.relPath.endsWith(".json")) {
+            poster(Runnable {
+                cb.onFailed("wifi cannot seal the wallet list; send over Bluetooth", retryable = true)
+            })
+            return
+        }
         cancelled = false
         executor.execute {
             val outcome = try {

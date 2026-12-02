@@ -123,10 +123,27 @@ class WalletSyncEngine(
     private var failedThisRun = 0
     private var pass = 1
 
+    /**
+     * `ERR missing` heals this run has done. One is enough: after it every list page
+     * and chunk has been resent and the device said OK to each, so a second
+     * `missing` is a card that loses files, and resending in a loop would hide that.
+     */
+    private var healedThisRun = 0
+
     /** Guards a callback that arrives after a stop or a transport switch. */
     private var generation = 0
 
     fun setQueue(q: WalletSyncQueue) {
+        // Mid-run, the new queue inherits what the run needs: the transport's
+        // "assets only", and a root resend still owed this session (a "Queue all"
+        // swaps the queue under a running engine). Between runs the caller's plan
+        // decides both: a stopped Wi-Fi transport stays installed here, and copying
+        // its "assets only" onto a Bluetooth plan made that plan read "nothing
+        // pending" (T-2124 app review round 2, 1 and 5).
+        if (running) {
+            transport?.let { q.assetsOnly = !it.carriesList }
+            if (queue.rootResendPending) q.resendRoot()
+        }
         queue = q
         // A new plan may be a different wallet: an acceptance of the old conflict is
         // not consent to this one.
@@ -144,6 +161,7 @@ class WalletSyncEngine(
         transport?.cancel()
         queue.release()
         transport = t
+        if (t != null) queue.assetsOnly = !t.carriesList
         if (running) {
             // Keep the pass count: a switch is not a fresh start, it is the same run
             // on a different pipe.
@@ -182,10 +200,16 @@ class WalletSyncEngine(
         confirmedThisRun = 0
         failedThisRun = 0
         pass = 1
+        healedThisRun = 0
         // A run measures itself. Nothing carries over from the last one: the interval,
         // the screen state and the distance may all be different.
         rate.start()
         queue.clearErrors()
+        // Every session sends the root, so the device's own check of the card runs
+        // every time (WalletSyncQueue.resendRoot). A transport that cannot carry the
+        // list sends assets only, and the root stays due for the next Bluetooth run.
+        queue.assetsOnly = !t.carriesList
+        queue.resendRoot()
         val totals = queue.totals()
         listener.onSyncStarted(t.name, totals.pendingAssets, totals.pendingBytes)
         pump()
@@ -291,6 +315,12 @@ class WalletSyncEngine(
             override fun onConfirmed(detail: String) {
                 if (gen != generation) return
                 queue.confirm(a, t.name, clock())
+                // The root's verdict can say the card holds files this board's
+                // ledger calls delivered and the device will not draw. Dropped
+                // before the persist, so a kill here does not keep the lie.
+                if (a.isRoot) {
+                    WalletSyncQueue.unsealedOf(detail)?.let { queue.forgetUnsealed(it) }
+                }
                 rate.confirmed(a.bytes)
                 confirmedThisRun++
                 persist(queue)
@@ -301,6 +331,21 @@ class WalletSyncEngine(
 
             override fun onFailed(reason: String, retryable: Boolean) {
                 if (gen != generation) return
+                if (a.isRoot && WalletSyncQueue.isMissingRefusal(reason) && healedThisRun == 0) {
+                    // The card lacks a file this board's ledger says it holds. The
+                    // device kept its old list; forget every list page and chunk and
+                    // send them again, then the root, in this same pass -- the queue
+                    // puts them all ahead of the assets (docs/tasks/T-2124.md, "Phone
+                    // sync"). Not counted as a failure: nothing is wrong yet.
+                    healedThisRun++
+                    queue.fail(a.key, reason)
+                    queue.forgetListsAndChunks()
+                    persist(queue)
+                    listener.onAssetFailed(a, reason)
+                    listener.onQueueChanged()
+                    pump()
+                    return
+                }
                 queue.fail(a.key, reason)
                 failedThisRun++
                 persist(queue)

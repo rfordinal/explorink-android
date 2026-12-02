@@ -3,6 +3,7 @@ package org.explorink.gpsbridge.wallet
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -222,14 +223,23 @@ class WalletWifiTransportTest {
         assertFalse(r.retryable)
     }
 
+    /**
+     * Every asset goes over and matches byte for byte; the manifest v3 files never
+     * do. `/upload` writes what it is given, and they are plaintext titles only the
+     * sealed BLE channel may carry (T-2124). So the documents are on the card and
+     * not listed, and the states say exactly that -- without an ERROR: the list was
+     * never offered to this wire, so nothing failed (T-2124 app review, 2).
+     */
     @Test
-    fun a_whole_wallet_goes_over_and_every_file_matches_byte_for_byte() {
+    fun a_whole_wallets_assets_go_over_and_the_list_never_does() {
         val store = SyncFixtures.store()
         SyncFixtures.addItem(store, "Passport", codes = listOf(
             WalletPipeline.CodeRequest(Symbology.QR, "TEST12345")))
         val q = SyncFixtures.queue(store, full = true)
         q.queueAll()
         val rec = ArrayList<String>()
+        val refused = ArrayList<String>()
+        var finished = ""
         val engine = WalletSyncEngine(SyncFixtures.bytesOf(store),
             object : WalletSyncEngine.Listener {
                 override fun onAssetConfirmed(a: SyncAsset, transport: String, detail: String) {
@@ -237,58 +247,140 @@ class WalletWifiTransportTest {
                 }
 
                 override fun onAssetFailed(a: SyncAsset, reason: String) {
-                    throw AssertionError("${a.key}: $reason")
+                    refused.add(a.key)
+                }
+
+                override fun onSyncFinished(confirmed: Int, failed: Int, remaining: Int, reason: String) {
+                    finished = reason
                 }
             }, persist = { store.saveSyncState(it) })
         engine.setQueue(q)
         engine.useTransport(transport)
         engine.start()
 
-        assertEquals(q.plan.size, rec.size)
-        assertTrue(q.pending().isEmpty())
+        val assets = q.plan.filter { !it.isManifest }
+        assertEquals(assets.map { it.key }, rec)
+        assertTrue(q.pending().all { it.isManifest })
         // The card's bytes, compared against the phone's own tree. This is the check
         // `/api/hash` performs on the device, done again from the outside.
-        for (a in q.plan) {
+        for (a in assets) {
             val onCard = card(a.relPath)
             assertTrue("${a.relPath} is on the card", onCard.isFile)
             assertEquals(a.sha256, WalletFormat.sha256Hex(onCard.readBytes()))
         }
+        for (m in q.plan.filter { it.isManifest }) assertFalse(card(m.relPath).exists())
+        assertTrue(refused.isEmpty())
+        assertTrue(q.pending().isEmpty())
+        assertEquals("everything confirmed", finished)
+        // Not one request for a list file reached the device.
+        assertTrue(device.requests.none { it.contains(".json") })
         // Nothing was left staged.
         assertTrue(card("wallet").walk().none { it.name.endsWith(".part") })
-        assertEquals(SyncState.FULLY_SYNCED, q.statusOf(store.load().items[0].id).state)
+        val st = q.statusOf(store.load().items[0].id)
+        assertNotEquals(SyncState.FULLY_SYNCED, st.state)
+        assertNotEquals(SyncState.ERROR, st.state)
+        assertFalse(st.usable)
+        // Not failed, so nothing reads ERROR after a reload either.
+        assertTrue(store.loadState().ledgerOf(SyncFixtures.BOARD).errors.isEmpty())
     }
+
+    /** A Wi-Fi plan holds no manifest file to send (T-2124 app review, 2). */
+    @Test
+    fun a_wifi_queue_has_no_manifest_file_pending() {
+        val store = SyncFixtures.store()
+        SyncFixtures.addItem(store, "Passport")
+        val q = SyncFixtures.queue(store, full = true)
+        q.queueAll()
+        val engine = WalletSyncEngine(SyncFixtures.bytesOf(store), object : WalletSyncEngine.Listener {})
+        engine.setQueue(q)
+        engine.useTransport(transport)
+        assertTrue(q.assetsOnly)
+        assertTrue(q.pending().isNotEmpty())
+        assertTrue(q.pending().none { it.isManifest })
+        assertNull(generateSequence { q.takeNext()?.also { q.confirm(it, "wifi", 0) } }
+            .firstOrNull { it.isManifest })
+    }
+
+    /**
+     * Confirmations from a Wi-Fi run go to the bound board's ledger, so the next
+     * Bluetooth sync sends only the list, and the root the BLE path confirmed
+     * earlier is not forgotten (T-2124 app review, 2).
+     */
+    @Test
+    fun a_wifi_run_credits_the_host_and_no_board() {
+        // The phone may sit on board B's network while bound to board A; crediting
+        // A left A listing documents whose pages it never received.
+        val store = SyncFixtures.store()
+        val item = SyncFixtures.addItem(store, "Passport")
+        val board = WalletSyncQueue.wifiBoard("192.168.4.1")
+        assertEquals("WIFI:192.168.4.1", board)
+        val q = store.syncQueue(board)
+        q.requestFullQuality(item.id)
+        val engine = WalletSyncEngine(SyncFixtures.bytesOf(store),
+            object : WalletSyncEngine.Listener {}, persist = { store.saveSyncState(it) })
+        engine.setQueue(q)
+        engine.useTransport(transport)
+        engine.start()
+
+        assertTrue(store.loadState().boards.containsKey("WIFI:192.168.4.1"))
+        // A Wi-Fi ledger never becomes "the board last synced".
+        assertTrue(store.loadState().lastBoard?.startsWith("WIFI:") != true)
+        val ble = SyncFixtures.queue(store, full = true, board = SyncFixtures.BOARD)
+        ble.queueAll()
+        assertTrue(ble.pending().any { !it.isManifest })
+
+        // Bluetooth on the same screen next: the Wi-Fi transport is still
+        // installed in the stopped engine, and must not turn the Bluetooth plan
+        // into "assets only" (round 2, 1) -- that plan then read "nothing pending".
+        assertFalse(engine.running)
+        val next = store.syncQueue(SyncFixtures.BOARD)
+        next.resendRoot()
+        next.assetsOnly = false
+        engine.setQueue(next)
+        assertFalse(engine.queue.assetsOnly)
+        assertTrue(engine.queue.pending().any { it.isRoot })
+    }
+
+    /**
+     * The ledger a Wi-Fi run is credited to, as WalletSyncActivity.startWifi builds
+     * it. A Wi-Fi confirmation filed under a board is not read back
+     * (WalletLocalState.overwrittenByWifi), so a test that means "the second Wi-Fi
+     * run" has to use the key the app uses.
+     */
+    private val wifiLedger = WalletSyncQueue.wifiBoard("127.0.0.1")
 
     @Test
     fun a_second_sync_of_an_unchanged_wallet_sends_nothing_at_all() {
         val store = SyncFixtures.store()
         SyncFixtures.addItem(store, "Passport")
-        val q = SyncFixtures.queue(store, full = true)
+        val q = SyncFixtures.queue(store, full = true, board = wifiLedger)
         q.queueAll()
         val engine = WalletSyncEngine(SyncFixtures.bytesOf(store),
             object : WalletSyncEngine.Listener {}, persist = { store.saveSyncState(it) })
         engine.setQueue(q)
         engine.useTransport(transport)
         engine.start()
-        assertTrue(q.pending().isEmpty())
+        assertTrue(q.pending().all { it.isManifest })
 
         device.requests.clear()
-        val again = SyncFixtures.queue(store, full = true)
-        assertTrue(again.pending().isEmpty())
+        val again = SyncFixtures.queue(store, full = true, board = wifiLedger)
+        assertTrue(again.pending().all { it.isManifest })
         val engine2 = WalletSyncEngine(SyncFixtures.bytesOf(store),
             object : WalletSyncEngine.Listener {})
         engine2.setQueue(again)
         engine2.useTransport(transport)
         engine2.start()
-        // Not one request. And the card would have refused an overwrite anyway, which
-        // is exactly the failure a delta-less sync would hit on the second run.
+        // Not one request: every asset is confirmed, and the list is refused before
+        // the wire. The card would have refused an overwrite anyway, which is exactly
+        // the failure a delta-less sync would hit on the second run.
         assertTrue(device.requests.isEmpty())
     }
 
     @Test
-    fun a_title_change_puts_one_small_file_on_the_wire() {
+    fun a_title_never_reaches_the_card_over_wifi() {
         val store = SyncFixtures.store()
         SyncFixtures.addItem(store, "Passport")
-        val q = SyncFixtures.queue(store, full = true)
+        val q = SyncFixtures.queue(store, full = true, board = wifiLedger)
         q.queueAll()
         val e = WalletSyncEngine(SyncFixtures.bytesOf(store),
             object : WalletSyncEngine.Listener {}, persist = { store.saveSyncState(it) })
@@ -300,17 +392,17 @@ class WalletWifiTransportTest {
         store.addItem(wallet.items[0].copy(title = "Passport (renewed)"))
         device.requests.clear()
 
-        val delta = SyncFixtures.queue(store, full = true)
+        val delta = SyncFixtures.queue(store, full = true, board = wifiLedger)
         val e2 = WalletSyncEngine(SyncFixtures.bytesOf(store),
             object : WalletSyncEngine.Listener {}, persist = { store.saveSyncState(it) })
         e2.setQueue(delta)
         e2.useTransport(transport)
         e2.start()
 
-        assertEquals(1, device.requests.count { it.startsWith("POST /upload") })
-        assertTrue(delta.pending().isEmpty())
-        val onCard = File(device.cardRoot, "explorink/wallet/manifest.json").readText()
-        assertTrue(onCard.contains("Passport (renewed)"))
+        // A rename touches no image, and the list it does touch cannot go this way.
+        assertEquals(0, device.requests.count { it.startsWith("POST /upload") })
+        assertTrue(card("wallet").walk().filter { it.isFile }
+            .none { String(it.readBytes(), Charsets.ISO_8859_1).contains("Passport") })
     }
 
     private fun assertArrayEquals_(a: ByteArray, b: ByteArray) {

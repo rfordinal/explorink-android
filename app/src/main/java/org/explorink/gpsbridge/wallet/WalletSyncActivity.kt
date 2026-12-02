@@ -86,6 +86,13 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
     private val conn = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             bridge = (binder as? BridgeService.LocalBinder)?.service
+            // The states on this screen are the connected board's own, not the last
+            // one synced (WalletLocalState.ledgerOf).
+            val address = bridge?.connectedDeviceAddress()?.let { WalletLocalState.boardKey(it) }
+            if (address != null && address != controller.engine.queue.board &&
+                !controller.engine.running) {
+                controller.rebuildPlan(address)
+            }
             render()
         }
 
@@ -161,13 +168,34 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
         val host = etHost.text.toString().trim().ifEmpty { WalletWifiTransport.DEFAULT_HOST }
         getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
             .putString(PREF_HOST, host).apply()
-        if (controller.engine.queue.pending().isEmpty()) {
-            note(getString(R.string.sync_n_nothing_pending))
+        if (panelMismatchBlocks(null)) return
+        if (controller.engine.running) {
+            // A switch mid-run continues the same run on the same queue (brief
+            // section 30); rebuilding it here would swap the queue under the engine.
+            startWith(controller.wifiTransport(host), "wifi host=$host")
             return
         }
-        if (panelMismatchBlocks(null)) return
-        val t = controller.wifiTransport(host)
-        startWith(t, "wifi host=$host")
+        // Credited to WIFI:<host>, never a board: nothing says which board's
+        // network this is (WalletSyncQueue.wifiBoard). Assets only: the list
+        // cannot go over /upload, so the rider is told it still needs Bluetooth.
+        val board = WalletSyncQueue.wifiBoard(host)
+        controller.rebuildPlan(board, session = true, assetsOnly = true) {
+            // Same guard as the BLE path: the screen may be gone by the time the
+            // plan is built (T-2124 app review, 6).
+            if (isDestroyed) return@rebuildPlan
+            val q = controller.engine.queue
+            if (q.pending().isEmpty()) {
+                // Assets all there but the list not confirmed: that is the
+                // Bluetooth half, not "nothing to do".
+                val listLeft = q.plan.any { it.isManifest && !q.isConfirmed(it) }
+                note(getString(if (listLeft) R.string.sync_n_wifi_assets_only
+                               else R.string.sync_n_nothing_pending))
+                return@rebuildPlan
+            }
+            note(getString(R.string.sync_n_wifi_assets_only))
+            val t = controller.wifiTransport(host)
+            startWith(t, "wifi host=$host (assets only; the list goes over Bluetooth)")
+        }
     }
 
     /** This phone's sync-channel key and the devices it is paired with (T-174). */
@@ -197,10 +225,6 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
             note(it)
             return
         }
-        if (controller.engine.queue.pending().isEmpty()) {
-            note(getString(R.string.sync_n_nothing_pending))
-            return
-        }
         // A second press while one sync runs must not start another: the link
         // refuses it too, but saying so here keeps the running one's screen intact.
         if (controller.engine.running || b.walletSyncLinkOrNull()?.active == true) {
@@ -210,6 +234,22 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
         val address = b.connectedDeviceAddress()
         if (address == null) {
             note(getString(R.string.sync_n_not_connected))
+            return
+        }
+        // The queue must be this board's before anything is decided from it: the
+        // ledger is per board (WalletLocalState.ledgerOf).
+        controller.rebuildPlan(WalletLocalState.boardKey(address), session = true) {
+            if (!isDestroyed) startBleTo(b, address)
+        }
+    }
+
+    private fun startBleTo(b: BridgeService, address: String) {
+        if (controller.engine.queue.pending().isEmpty()) {
+            note(getString(R.string.sync_n_nothing_pending))
+            return
+        }
+        if (controller.engine.running || b.walletSyncLinkOrNull()?.active == true) {
+            note(getString(R.string.sync_n_running))
             return
         }
         if (panelMismatchBlocks(b)) return
@@ -592,6 +632,10 @@ class WalletSyncActivity : Activity(), WalletSyncController.Listener {
         // A failed part is said on the surface, not only in the drawer: it is the
         // one state here the rider has to act on (send again).
         tvPending.text = when {
+            // A list file refused for size or memory is not "did not arrive": sending
+            // again cannot fix it, removing a document can (T-2124).
+            q.listRefused() -> getString(R.string.sync_list_refused)
+            q.plan.isEmpty() && wallet.items.isNotEmpty() -> getString(R.string.wallet_too_big)
             totals.failedAssets > 0 ->
                 getString(R.string.sync_pending_failed, bytes(totals.pendingBytes), totals.failedAssets)
             totals.pendingBytes == 0L -> q.heldOnPhone().let { held ->

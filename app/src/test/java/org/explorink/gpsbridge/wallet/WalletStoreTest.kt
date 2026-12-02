@@ -141,23 +141,28 @@ class WalletStoreTest {
     fun the_sync_ledger_lives_outside_the_manifest() {
         val store = tempStore()
         store.addItem(item("aaaa000000000000", "One", emptyList()))
-        assertTrue(store.loadState().confirmed.isEmpty())
+        assertTrue(store.loadState().boards.isEmpty())
 
         // A confirmation is (asset id, sha256): the id says which asset, the hash
-        // says which bytes.
-        val q = WalletSyncQueue(WalletSyncPlan.build(store.load(), store.treeDir))
+        // says which bytes -- and it is filed under the board that said it.
+        val q = store.syncQueue("aa:bb:cc:dd:ee:01")
         q.queueAll()
-        val a = q.plan.first { it.isManifest }
-        q.confirm(a, "wifi", 1234L)
+        val a = q.plan.first { it.isRoot }
+        // "ble": a board ledger holds Bluetooth confirmations only. A "wifi" one there
+        // is the phone's EWA1 on that card and is not read back (T-2124 (c),
+        // WalletLocalState.overwrittenByWifi).
+        q.confirm(a, "ble", 1234L)
         store.saveSyncState(q)
-        assertEquals("wifi", store.loadState().confirmed["manifest"]?.transport)
-        assertTrue(store.loadState().isConfirmed("manifest", a.sha256))
+        val ledger = store.loadState().ledgerOf("AA:BB:CC:DD:EE:01")
+        assertEquals("ble", ledger.confirmed[SyncAsset.ROOT_KEY]?.transport)
+        assertEquals(a.sha256, ledger.confirmed[SyncAsset.ROOT_KEY]?.sha256)
+        assertEquals("AA:BB:CC:DD:EE:01", store.loadState().lastBoard)
 
         // The manifest must not have grown a sync field: it has to stay exactly what
         // the generator would write.
         val text = File(store.treeDir, "manifest.json").readText()
         assertFalse(text.contains("confirmed"))
-        assertFalse(text.contains("wifi"))
+        assertFalse(text.contains("\"transport\""))
     }
 
     @Test
@@ -166,7 +171,7 @@ class WalletStoreTest {
         store.addItem(item("aaaa000000000000", "One", emptyList()))
         File(store.root, "state.json").writeText("{not json")
         assertEquals(1, store.load().items.size)
-        assertTrue(store.loadState().confirmed.isEmpty())
+        assertTrue(store.loadState().boards.isEmpty())
     }
 
     @Test
@@ -180,7 +185,7 @@ class WalletStoreTest {
         val state = store.loadState()
         // Forgetting costs a transfer; inventing would show "synced" for bytes
         // nobody checked. So the states go and the source names stay.
-        assertTrue(state.confirmed.isEmpty())
+        assertTrue(state.boards.isEmpty())
         assertEquals(listOf("one.png"), state.sourceNames["aaaa000000000000"])
     }
 

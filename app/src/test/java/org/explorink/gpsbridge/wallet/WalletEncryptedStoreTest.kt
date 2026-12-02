@@ -151,18 +151,21 @@ class WalletEncryptedStoreTest {
     }
 
     @Test
-    fun the_sync_plan_sends_manifest_enc_and_never_manifest_json() {
+    fun the_sync_plan_sends_v3_files_and_never_the_phones_own_manifest() {
         val s = encryptedStore()
         SyncFixtures.addItem(s, "Passport")
         s.queueAll()
         val plan = WalletSyncPlan.build(s.load(), s.treeDir)
-        val manifest = plan.first { it.isManifest }
-        assertEquals("wallet/${WalletFormat.MANIFEST_ENC_NAME}", manifest.relPath)
-        assertTrue(plan.none { it.relPath.endsWith(".json") })
+        // The device seals the list itself and refuses wallet/manifest.json (T-2124),
+        // so the phone's manifest.enc at rest never goes out under any name.
+        assertTrue(plan.none { it.relPath.contains("manifest") })
+        assertEquals(WalletV3.ROOT_REL_PATH, plan.first { it.isRoot }.relPath)
         assertTrue(plan.none { it.relPath.endsWith(".rle") })
-        // And the bytes planned are the container's, not the plaintext's.
-        assertEquals(File(s.treeDir, WalletFormat.MANIFEST_ENC_NAME).length().toInt(),
-            manifest.bytes)
+        // The planned bytes are the plaintext split, carried in RAM.
+        val root = plan.first { it.isRoot }
+        assertTrue(root.inline!!.contentEquals(WalletV3.split(s.load()).root))
+        assertTrue(File(s.treeDir, WalletFormat.MANIFEST_ENC_NAME).isFile)
+        assertFalse(File(s.treeDir, "index.json").exists())
     }
 
     @Test

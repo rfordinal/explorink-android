@@ -65,12 +65,14 @@ class WalletRenameTest {
 
         store.rename(item.id, "Boarding pass")
 
-        // Only the manifest is pending now: its bytes changed, no image did.
+        // Only the list page holding the title and the root are pending now: their
+        // bytes changed, no image did, and no chunk did (a title is not in a chunk).
         val after = SyncFixtures.queue(store, full = true)
         after.queueAll()
         val pending = after.pending()
-        assertEquals("exactly one file to send: $pending", 1, pending.size)
-        assertTrue("and it is the manifest", pending.first().isManifest)
+        assertEquals("two files to send: $pending", 2, pending.size)
+        assertTrue("a list page", pending[0].key.startsWith(SyncAsset.LIST_PREFIX))
+        assertTrue("then the root", pending[1].isRoot)
     }
 
     @Test

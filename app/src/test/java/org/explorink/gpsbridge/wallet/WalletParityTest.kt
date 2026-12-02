@@ -1,5 +1,6 @@
 package org.explorink.gpsbridge.wallet
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -26,7 +27,11 @@ import java.util.zip.GZIPInputStream
  *     wallet-parity-t5s3/   --panel t5s3, the default output for the 960x540 panel
  *
  * Each holds `files.json` (per-file size, sha256 and 32-byte header, plus the run
- * parameters) and the manifest verbatim. The input page lives once, in
+ * parameters) and the manifest as manifest v3 files verbatim: `index.json`, `l/`,
+ * `m/` (`index.enc` and sealed `.enc` files for the encrypted one). Since T-2124
+ * the phone's at-rest `manifest.json` is not what the device reads, so the
+ * manifest parity is [WalletV3.split] of our own pipeline output against those
+ * files; the at-rest manifest is ours alone. The input page lives once, in
  * `wallet-parity/`:
  *
  *     demo-a4.png       the input page: `walletgen.py --demo`, for a human
@@ -45,7 +50,7 @@ import java.util.zip.GZIPInputStream
  * What this covers: autocontrast, the Lanczos resize at all three zoom levels,
  * Floyd-Steinberg dither, tile slicing, the native rotation, 1bpp packing, the
  * 32-byte header, the RLE sidecar, the asset and item id recipes, the page-image
- * geometry, the grey assets, and `manifest.json` as text.
+ * geometry, the grey assets, and the manifest v3 files byte for byte.
  *
  * What it cannot cover, because there is no phone here: the decode of a real
  * JPEG, EXIF orientation off a camera, the share target, and the UI. Those are
@@ -102,6 +107,32 @@ class WalletParityTest {
             return out.toByteArray()
         }
 
+        fun isAsset(path: String): Boolean = path.endsWith(".dat") || path.endsWith(".rle")
+
+        /**
+         * Open a sealed manifest v3 file (`docs/wallet-format.md` section 11): magic
+         * "EWM3" | kind u8 | flags u8 | nonce[12] | plaintextLen u32 LE |
+         * walletVersion u32 LE | ciphertext | tag[16], AES-256-GCM with AAD = the
+         * 26-byte header || the 8-byte id from the file name (zeros for the root).
+         * Test-only: the phone never opens one; the device seals what it is sent.
+         */
+        fun openV3(key: ByteArray, blob: ByteArray, id: String?, kind: Int): ByteArray {
+            assertEquals("EWM3", blob.copyOfRange(0, 4).toString(Charsets.US_ASCII))
+            assertEquals("kind", kind, blob[4].toInt())
+            val header = blob.copyOfRange(0, 26)
+            val idBytes = if (id == null) ByteArray(8)
+                else ByteArray(8) { Integer.parseInt(id.substring(it * 2, it * 2 + 2), 16).toByte() }
+            val c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(javax.crypto.Cipher.DECRYPT_MODE, javax.crypto.spec.SecretKeySpec(key, "AES"),
+                javax.crypto.spec.GCMParameterSpec(128, blob.copyOfRange(6, 18)))
+            c.updateAAD(header + idBytes)
+            val plain = c.doFinal(blob.copyOfRange(26, blob.size))
+            val len = (blob[18].toInt() and 0xff) or ((blob[19].toInt() and 0xff) shl 8) or
+                ((blob[20].toInt() and 0xff) shl 16) or ((blob[21].toInt() and 0xff) shl 24)
+            assertEquals("plaintextLen", len, plain.size)
+            return plain
+        }
+
         /** Everything one fixture directory recorded about its generator run. */
         class Fixture(val dir: String) {
             private val meta = Json.asMap(Json.parse(text(dir, "files.json")))
@@ -132,7 +163,71 @@ class WalletParityTest {
                 return GrayImage(w, h, px)
             }
 
-            fun manifestText(): String = text(dir, manifestName)
+            /** The asset entries of `files.json`, without the manifest v3 files. */
+            val assets: List<Map<String, Any?>>
+                get() = files.filter { isAsset(Json.asString(it["path"])) }
+
+            /** `l/<id>` and `m/<id>` paths `files.json` lists, without the extension. */
+            val v3Paths: List<String>
+                get() = files.map { Json.asString(it["path"]) }.filterNot { isAsset(it) }
+                    .map { it.substringBeforeLast('.') }
+
+            /**
+             * A manifest v3 file's plaintext as the generator wrote it, [path] being
+             * `index`, `l/<id>` or `m/<id>`. Opened with `key.hex` on the encrypted
+             * fixture.
+             */
+            fun v3Plain(path: String): ByteArray {
+                val ext = if (encrypted) "enc" else "json"
+                val raw = bytes(dir, "$path.$ext")
+                if (!encrypted) return raw
+                val key = WalletCrypto.keyFromHex(keyHex!!)
+                return when {
+                    path == "index" -> openV3(key, raw, null, 1)
+                    path.startsWith("l/") -> openV3(key, raw, path.substring(2), 2)
+                    else -> openV3(key, raw, path.substring(2), 3)
+                }
+            }
+
+            /**
+             * The generator's wallet, read back out of its v3 files: list entries
+             * joined to their pages through the runs. What the old tests read off
+             * `manifest.json` -- ids, paper, geometry -- they read off this.
+             */
+            fun generatorItems(): List<WalletItem> {
+                val root = Json.asMap(Json.parse(String(v3Plain("index"), Charsets.UTF_8)))
+                val out = ArrayList<WalletItem>()
+                for (l in Json.asList(root["lists"])) {
+                    val lid = Json.asString(Json.asList(l)[0])
+                    val list = Json.asMap(Json.parse(String(v3Plain("l/$lid"), Charsets.UTF_8)))
+                    for (e in Json.asList(list["items"])) {
+                        val entry = LinkedHashMap(Json.asMap(e))
+                        val pages = ArrayList<Any?>()
+                        for (r in Json.asList(entry["runs"])) {
+                            val run = Json.asList(r)
+                            val chunk = Json.asMap(Json.parse(String(
+                                v3Plain("m/" + Json.asString(run[0])), Charsets.UTF_8)))
+                            val first = Json.asInt(run[1])
+                            val count = Json.asInt(run[2])
+                            for (p in Json.asList(chunk["pages"])) {
+                                val page = LinkedHashMap(Json.asMap(p))
+                                if (page["item"] != entry["id"]) continue
+                                val n = Json.asInt(page["page"])
+                                if (n < first || n >= first + count) continue
+                                page.remove("item")
+                                page.remove("page")
+                                pages.add(page)
+                            }
+                        }
+                        entry["pages"] = pages
+                        entry["sortOrder"] = out.size
+                        out.add(WalletItem.fromJson(entry))
+                    }
+                }
+                return out
+            }
+
+            fun rootText(): String = String(v3Plain("index"), Charsets.UTF_8)
 
             /**
              * Build the same item the generator built, in memory.
@@ -163,14 +258,17 @@ class WalletParityTest {
                 return Pair(item, sink)
             }
 
-            /** The manifest we would write for this run. */
-            fun ourManifest(item: WalletItem): String = Wallet(
+            /** The wallet we would hold for this run, before it is split for the device. */
+            fun ourWallet(item: WalletItem): Wallet = Wallet(
                 formatVersion = WalletFormat.MANIFEST_FORMAT_VERSION,
                 walletVersion = 1,
                 panelName = panel.name,
                 items = listOf(item),
                 crypto = if (encrypted) WalletCrypto.descriptor() else null,
-            ).toManifestJson()
+            )
+
+            /** The manifest we would keep at rest for this run. Ours alone since T-2124. */
+            fun ourManifest(item: WalletItem): String = ourWallet(item).toManifestJson()
 
             fun datCount(): Int = files.count { Json.asString(it["path"]).endsWith(".dat") }
             fun rleCount(): Int = files.count { Json.asString(it["path"]).endsWith(".rle") }
@@ -197,7 +295,7 @@ class WalletParityTest {
     @Test
     fun the_item_id_recipe_agrees() {
         val fx = Fixture(DEFAULT)
-        val expected = Wallet.fromManifestJson(fx.manifestText()).items[0].id
+        val expected = fx.generatorItems()[0].id
         assertEquals(expected, WalletFormat.itemIdFor(fx.title, listOf(fx.sourceName)))
     }
 
@@ -205,7 +303,7 @@ class WalletParityTest {
     fun auto_paper_picks_what_the_generator_picked() {
         val fx = Fixture(DEFAULT)
         val page = fx.page()
-        val expected = Wallet.fromManifestJson(fx.manifestText()).items[0].pages[0].paper
+        val expected = fx.generatorItems()[0].pages[0].paper
         assertEquals(expected, WalletFormat.pickPaper(page.width, page.height,
             fx.source["dpiX"] as Double?, fx.source["dpiY"] as Double?))
     }
@@ -217,7 +315,7 @@ class WalletParityTest {
         val (_, sink) = fx.build()
         var checkedDat = 0
         var checkedRle = 0
-        for (f in fx.files) {
+        for (f in fx.assets) {
             val path = Json.asString(f["path"])
             val assetId = path.substringAfterLast('/').substringBeforeLast('.')
             val ext = path.substringAfterLast('.')
@@ -278,8 +376,8 @@ class WalletParityTest {
         // picture on every panel (WalletAsset.h, "One level's whole-page image"),
         // so it is the one asset expected to match; the fit and detail levels are
         // drawn for the panel and must differ.
-        val x4 = Fixture(DEFAULT).files
-        val t5 = Fixture(T5S3).files
+        val x4 = Fixture(DEFAULT).assets
+        val t5 = Fixture(T5S3).assets
         val x4Paths = x4.map { Json.asString(it["path"]) }.toSet()
         assertTrue("a t5s3 path equals an x4 path",
             t5.none { Json.asString(it["path"]) in x4Paths })
@@ -290,14 +388,14 @@ class WalletParityTest {
         assertEquals("the shared one is the biggest, the 1:1 level",
             t5.filter { Json.asString(it["path"]).endsWith(".dat") }.maxOf { Json.asInt(it["size"]) },
             Json.asInt(sharedDats[0]["size"]))
-        assertTrue(Fixture(T5S3).manifestText().contains("\"name\": \"t5s3\""))
+        assertTrue(Fixture(T5S3).rootText().contains("\"name\":\"t5s3\""))
     }
 
     /**
      * The path the app actually takes (T-185): the board said `t5s3`, the wallet is
      * empty, so [WalletPanelChoice] picks the board's panel, the store renders with it
-     * and writes the manifest. The tree on disk must be the generator's, file for
-     * file and the manifest as text.
+     * and writes the manifest. The assets on disk must be the generator's, file for
+     * file, and the v3 files the store's wallet splits into must be its too.
      */
     @Test
     fun a_store_import_for_a_board_that_said_t5s3_writes_the_generators_tree() {
@@ -322,9 +420,8 @@ class WalletParityTest {
                 version = Json.asInt(fx.run["version"]),
             )
             store.addItem(item, listOf(fx.sourceName), panel)
-            assertEquals("manifest", fx.manifestText(),
-                java.io.File(store.treeDir, "manifest.json").readText())
-            for (f in fx.files) {
+            assertV3Matches(fx, WalletV3.split(store.load()))
+            for (f in fx.assets) {
                 val path = Json.asString(f["path"])
                 val ours = java.io.File(store.treeDir, path)
                 assertTrue("missing $path", ours.isFile)
@@ -389,46 +486,82 @@ class WalletParityTest {
         assertEquals(1_834_486L, tiled.datBytes())
         // The page images are the same three assets in both trees: dropping the tiles
         // removes assets, it does not change the ones the device actually reads.
-        val plainPaths = plain.files.map { Json.asString(it["path"]) }.toSet()
+        val plainPaths = plain.assets.map { Json.asString(it["path"]) }.toSet()
         assertTrue("the tiled tree contains every default asset",
-            tiled.files.map { Json.asString(it["path"]) }.containsAll(plainPaths))
+            tiled.assets.map { Json.asString(it["path"]) }.containsAll(plainPaths))
     }
 
     // --- the manifest ------------------------------------------------------
 
-    @Test
-    fun the_manifest_is_byte_identical_as_text() {
-        for (dir in listOf(DEFAULT, TILES, GREY, T5S3)) {
-            val fx = Fixture(dir)
-            val (item, _) = fx.build()
-            val ours = fx.ourManifest(item)
-            assertEquals("$dir manifest", fx.manifestText(), ours)
-            assertEquals("$dir manifest sha256", fx.manifestSha256,
-                sha256(ours.toByteArray(Charsets.UTF_8)))
+    /**
+     * Our split of [files] against the generator's v3 files in [fx]: the same root,
+     * the same names, the same bytes, and nothing either side has that the other
+     * lacks. Compared as plaintext, which on the encrypted fixture means after
+     * opening the generator's sealed files with `key.hex`.
+     */
+    private fun assertV3Matches(fx: Fixture, files: WalletV3.Files) {
+        assertArrayEquals("${fx.dir} root", fx.v3Plain("index"), files.root)
+        if (!fx.encrypted) {
+            assertEquals("${fx.dir} root sha256", fx.manifestSha256, sha256(files.root))
+        }
+        val ours = files.lists.map { "l/${it.first}" to it.second } +
+            files.chunks.map { "m/${it.first}" to it.second }
+        assertEquals("${fx.dir} v3 file names", fx.v3Paths.sorted(), ours.map { it.first }.sorted())
+        for ((path, bytes) in ours) {
+            assertArrayEquals("${fx.dir} $path", fx.v3Plain(path), bytes)
+            assertEquals("${fx.dir} $path name is its hash", path.substring(2), WalletV3.idOf(bytes))
         }
     }
 
     @Test
-    fun the_manifest_survives_a_round_trip_through_our_own_parser() {
-        for (dir in listOf(DEFAULT, TILES, GREY, T5S3)) {
-            val theirs = Fixture(dir).manifestText()
-            assertEquals(dir, theirs, Wallet.fromManifestJson(theirs).toManifestJson())
+    fun the_manifest_v3_files_are_byte_identical() {
+        for (dir in listOf(DEFAULT, TILES, GREY, PHOTO, T5S3)) {
+            val fx = Fixture(dir)
+            val (item, _) = fx.build()
+            assertV3Matches(fx, WalletV3.split(fx.ourWallet(item)))
         }
     }
 
     /**
-     * A cleartext tree says `"crypto": null` -- the key is present and empty, not
-     * absent. The generator writes it that way on every tree, so a manifest compared
-     * as text has to as well.
+     * The phone keeps one manifest at rest (formatVersion 1, unchanged by T-2124) and
+     * it must still read back to the same wallet, or the split above is of a wallet
+     * the phone cannot reload.
+     */
+    @Test
+    fun our_at_rest_manifest_survives_a_round_trip_through_our_own_parser() {
+        for (dir in listOf(DEFAULT, TILES, GREY, T5S3)) {
+            val (item, _) = Fixture(dir).build()
+            val ours = Fixture(dir).ourManifest(item)
+            assertEquals(dir, ours, Wallet.fromManifestJson(ours).toManifestJson())
+        }
+    }
+
+    /**
+     * A cleartext at-rest manifest says `"crypto": null` -- the key present and empty.
+     * Kept because that file is still how the phone tells its own tree's kind.
      */
     @Test
     fun a_cleartext_manifest_still_carries_the_crypto_key() {
-        val theirs = Fixture(DEFAULT).manifestText()
-        assertTrue(theirs.contains("\"crypto\": null"))
-        val wallet = Wallet.fromManifestJson(theirs)
+        val (item, _) = Fixture(DEFAULT).build()
+        val ours = Fixture(DEFAULT).ourManifest(item)
+        assertTrue(ours.contains("\"crypto\": null"))
+        val wallet = Wallet.fromManifestJson(ours)
         assertEquals(null, wallet.crypto)
         assertEquals(ManifestKind.CLEARTEXT, wallet.manifestKind)
         assertEquals(WalletFormat.MANIFEST_CLEAR_NAME, wallet.manifestFileName)
+    }
+
+    /** The generator's list carries no `sortOrder` and no `crypto`: the device never needs them. */
+    @Test
+    fun the_root_and_list_carry_no_at_rest_fields() {
+        val fx = Fixture(DEFAULT)
+        val root = fx.rootText()
+        assertTrue(root.startsWith("{\"formatVersion\":3,"))
+        for (path in fx.v3Paths) {
+            val text = String(fx.v3Plain(path), Charsets.UTF_8)
+            assertFalse("$path sortOrder", text.contains("sortOrder"))
+            assertFalse("$path crypto", text.contains("\"crypto\""))
+        }
     }
 
     @Test
@@ -490,7 +623,7 @@ class WalletParityTest {
     fun the_page_image_geometry_matches_the_manifest() {
         val fx = Fixture(DEFAULT)
         val (item, _) = fx.build()
-        val theirs = Wallet.fromManifestJson(fx.manifestText()).items[0]
+        val theirs = fx.generatorItems()[0]
         for (name in WalletFormat.LEVELS) {
             val a = item.pages[0].levels.getValue(name).pageImage
             val b = theirs.pages[0].levels.getValue(name).pageImage
@@ -512,7 +645,7 @@ class WalletParityTest {
     fun the_grey_entries_carry_the_generators_own_field_names() {
         val fx = Fixture(GREY)
         val (item, _) = fx.build()
-        val theirs = Wallet.fromManifestJson(fx.manifestText()).items[0]
+        val theirs = fx.generatorItems()[0]
         val imageVocabulary = listOf("nativeWidth", "nativeHeight", "rowBytes", "rawLen",
             "windowStepX", "windowStepY", "focalX", "focalY")
         for (name in WalletFormat.LEVELS) {
@@ -541,8 +674,7 @@ class WalletParityTest {
         val pipeline = WalletPipeline(panel)
         val mono = pipeline.levelCanvas(fx.page(), "fit", "a4").dither()
         val wrong = mono.packNativeRegion(0, 0, panel.tileW, panel.tileH)
-        val right = Wallet.fromManifestJson(fx.manifestText())
-            .items[0].pages[0].levels.getValue("fit").pageImage!!.sha256
+        val right = fx.generatorItems()[0].pages[0].levels.getValue("fit").pageImage!!.sha256
         assertTrue("skipping autocontrast must change the bytes", sha256(wrong) != right)
     }
 }

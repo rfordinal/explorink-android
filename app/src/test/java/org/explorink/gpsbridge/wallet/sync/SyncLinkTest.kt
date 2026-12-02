@@ -38,7 +38,7 @@ class PlainOutboundTest {
         val h = header(cipher.flags)
         val id = "ab12cd34ef567890"
         val stored = h + cipher.seal(id, h, payload)
-        val out = PlainOutbound(cipher, key).convert(SendJob("wallet/ab/$id.dat", stored, "x"))
+        val out = PlainOutbound(cipher).convert(SendJob("wallet/ab/$id.dat", stored, "x"))
         assertEquals("wallet/ab/$id.dat", out.relPath)
         // Byte for byte what a cleartext build of the same asset is: flags 0, the
         // same header otherwise, the bitmap after it.
@@ -50,19 +50,18 @@ class PlainOutboundTest {
     @Test
     fun aCleartextAssetPassesThrough() {
         val job = SendJob("wallet/ab/ab12.dat", header(0) + payload, "s")
-        val out = PlainOutbound(Aes256CtrCipher(key), key).convert(job)
+        val out = PlainOutbound(Aes256CtrCipher(key)).convert(job)
         assertTrue(out === job)
     }
 
     @Test
-    fun theEncryptedManifestGoesOutAsManifestJsonWithNoCrypto() {
+    fun aManifestV3FilePassesThroughUntouched() {
+        // Since T-2124 the list goes out as v3 files made in RAM, already plaintext;
+        // there is no manifest.enc conversion left to do.
         val w = Wallet.empty(encrypted = true).copy(walletVersion = 9)
-        val blob = WalletCrypto.encryptManifest(key, w.toManifestJson().toByteArray(), 9)
-        val out = PlainOutbound(Aes256CtrCipher(key), key).convert(SendJob("wallet/manifest.enc", blob, "x"))
-        assertEquals("wallet/manifest.json", out.relPath)
-        val text = String(out.bytes, Charsets.UTF_8)
-        assertEquals(w.copy(crypto = null).toManifestJson(), text)
-        assertTrue(text.contains("\"crypto\": null") || text.contains("\"crypto\":null"))
+        val root = org.explorink.gpsbridge.wallet.WalletV3.split(w).root
+        val job = SendJob(org.explorink.gpsbridge.wallet.WalletV3.ROOT_REL_PATH, root, WalletFormat.sha256Hex(root))
+        assertTrue(PlainOutbound(Aes256CtrCipher(key)).convert(job) === job)
     }
 }
 

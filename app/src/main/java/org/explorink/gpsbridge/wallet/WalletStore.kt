@@ -89,7 +89,7 @@ class WalletStore(
      * seals what arrives and refuses an asset that is already encrypted
      * ([PlainOutbound], T-174).
      */
-    fun plainOutbound(): PlainOutbound = PlainOutbound(cipher(), if (encrypted) requireKey() else null)
+    fun plainOutbound(): PlainOutbound = PlainOutbound(cipher())
 
     private fun requireKey(): ByteArray = keys.loadKey()
         ?: throw IllegalStateException("this wallet is encrypted but its key is gone")
@@ -150,11 +150,60 @@ class WalletStore(
         }
     }
 
+    /**
+     * The sync queue for [board], built from the tree and that board's own ledger.
+     *
+     * One place for every screen that shows states, so none of them reads another
+     * board's confirmations. A wallet whose manifest files cannot be made
+     * ([WalletV3.TooBig] -- only one written by an older build, since [write]
+     * refuses it) gets an empty plan rather than a crash: nothing reads as on the
+     * device, which is the truth, and the sync screen says why.
+     */
+    fun syncQueue(board: String?): WalletSyncQueue {
+        val state = loadState()
+        val key = board?.let { WalletLocalState.boardKey(it) }
+        val ledger = state.ledgerOf(key)
+        val plan = try {
+            WalletSyncPlan.build(load(), treeDir)
+        } catch (e: WalletV3.TooBig) {
+            emptyList()
+        }
+        val wifi = if (key == null || key.startsWith(WalletSyncQueue.WIFI_BOARD_PREFIX)) emptySet()
+            else state.wifiWritten()
+        return WalletSyncQueue(plan, ledger.confirmed, ledger.errors, state.queued,
+            state.fullQuality, key, wifi)
+    }
+
     fun assetFile(assetId: String, ext: String): File =
         File(File(treeDir, WalletFormat.shardOf(assetId)), "$assetId.$ext")
 
     /** A sink that writes into this store's tree. */
     fun sink(): AssetSink = FileAssetSink(treeDir)
+
+    /**
+     * A sink for a new item's assets that stays outside the tree until [addItem]
+     * takes the item. An import writes here, never through [sink].
+     *
+     * Why: an asset id names a place (`panel|scope|item|page|type|index|version`,
+     * [WalletFormat.assetId]), not its bytes. A re-import under the same item id
+     * writes the same file names as the document it replaces. Written straight into
+     * the tree, a refused import ([WalletV3.TooBig]) had already overwritten the old
+     * document's assets, and the old manifest still pointed at them (T-2124 app
+     * review, 1). Staged, a refusal leaves every file in the tree untouched.
+     *
+     * One directory per import, `staging/<uuid>`. Two imports can run at once (a
+     * rotation or a share intent starts a second Activity, and its own `busy` flag
+     * knows nothing of the first), and a shared directory let the second wipe the
+     * first's files mid-commit (T-2124 app review round 2, 3). A directory an
+     * earlier killed import left behind is swept once it is an hour old: no live
+     * import takes that long, and a younger one may still be running.
+     */
+    fun stagingSink(): StagingAssetSink {
+        val parent = File(root, "staging")
+        val cutoff = System.currentTimeMillis() - STALE_STAGING_MS
+        parent.listFiles()?.forEach { if (it.lastModified() < cutoff) it.deleteRecursively() }
+        return StagingAssetSink(File(parent, java.util.UUID.randomUUID().toString()))
+    }
 
     /** A pipeline configured for this store: the right panel and the right cipher. */
     fun pipeline(
@@ -191,7 +240,16 @@ class WalletStore(
          * written -- see [resequence].
          */
         panel: PanelProfile? = null,
-    ): Wallet {
+        /**
+         * Where [item]'s assets were written, when they were staged
+         * ([stagingSink]). Null means they are already in the tree (tests, and any
+         * caller that wrote through [sink]).
+         */
+        staged: StagingAssetSink? = null,
+    ): Wallet = synchronized(WRITE_LOCK) {
+        // Load, change, write, garbage pass: every mutator holds the one lock.
+        // Two interleaved lost a document, and a delete's garbage pass built
+        // before an import wrote deleted the import's fresh assets.
         val current = load()
         val items = ArrayList(current.items)
         val at = items.indexOfFirst { it.id == item.id }
@@ -199,7 +257,27 @@ class WalletStore(
         // panel under it: nothing else was dithered for the old one.
         val base = if (at >= 0 && items.size == 1) current.copy(items = emptyList()) else current
         if (at >= 0) items[at] = item.copy(sortOrder = at) else items.add(item)
-        val next = resequence(base, items, panel)
+        val next: Wallet
+        val files: WalletV3.Files
+        try {
+            next = resequence(base, items, panel)
+            // Checked before any staged asset reaches the tree, so a refusal leaves
+            // the document it would replace byte-identical (T-2124 app review, 1).
+            files = WalletV3.split(next)
+            // From here until write() the tree holds the new bytes under the old
+            // manifest. A kill in that window shows the re-imported document's new
+            // pages under its old entry until the next import or garbage pass;
+            // nothing is lost and no other document is touched (round 2, 4).
+            staged?.commitInto(treeDir)
+        } catch (e: WalletV3.TooBig) {
+            // Assets written straight into the tree by a caller that did not stage
+            // are referenced by nothing now, so they go.
+            collectGarbage(current)
+            throw e
+        } finally {
+            staged?.discard()
+        }
+        write(next, files)
         val state = loadState()
         val sources = LinkedHashMap(state.sourceNames)
         if (sourceNames.isNotEmpty()) sources[item.id] = sourceNames
@@ -210,13 +288,12 @@ class WalletStore(
         // That is delta sync (brief section 40) falling out instead of being
         // computed, and it is why there is no per-item state to invalidate.
         writeState(state.copy(sourceNames = sources))
-        write(next)
         collectGarbage(next)
         return next
     }
 
     /** Delete an item, its assets and its state. Bumps `walletVersion`. */
-    fun deleteItem(itemId: String): Wallet {
+    fun deleteItem(itemId: String): Wallet = synchronized(WRITE_LOCK) {
         val current = load()
         val items = current.items.filter { it.id != itemId }
         if (items.size == current.items.size) return current
@@ -230,10 +307,9 @@ class WalletStore(
             Wallet(current.formatVersion, current.walletVersion, current.panelName,
                 listOf(item), panelSpec = current.panelSpec).assetIds().toSet()
         } ?: emptySet()
-        writeState(WalletLocalState(
-            confirmed = state.confirmed.filterKeys { it !in gone },
+        writeState(state.filterLedgers { it !in gone }.copy(
             queued = state.queued - itemId,
-            errors = state.errors.filterKeys { it !in gone },
+            fullQuality = state.fullQuality - itemId,
             sourceNames = state.sourceNames.filterKeys { it != itemId }))
         collectGarbage(next)
         return next
@@ -243,7 +319,7 @@ class WalletStore(
      * Move an item by [delta] places. Deletion and reordering live on the phone
      * because the device is deliberately read-only (brief section 21).
      */
-    fun moveItem(itemId: String, delta: Int): Wallet {
+    fun moveItem(itemId: String, delta: Int): Wallet = synchronized(WRITE_LOCK) {
         val current = load()
         val items = ArrayList(current.items)
         val at = items.indexOfFirst { it.id == itemId }
@@ -257,7 +333,6 @@ class WalletStore(
         return next
     }
 
-    /** Persist the queue's ledger. Called after every device confirmation. */
     /** Ask for (or stop asking for) this item's 1:1 level. */
     fun setFullQuality(itemId: String, full: Boolean) {
         val cur = loadState()
@@ -266,13 +341,28 @@ class WalletStore(
             fullQuality = if (full) cur.fullQuality + itemId else cur.fullQuality - itemId))
     }
 
+    /**
+     * Persist the queue's ledger, under the queue's own board. Called after every
+     * device confirmation.
+     *
+     * List pages and chunks the plan no longer has are dropped: their names are
+     * content hashes, so every edit retires some, and a ledger entry for a name
+     * no wallet will ever send again is a leak.
+     */
     fun saveSyncState(queue: WalletSyncQueue) {
         val cur = loadState()
-        writeState(cur.copy(
-            confirmed = LinkedHashMap(queue.confirmed),
+        val live = queue.plan.mapTo(HashSet()) { it.key }
+        // An empty plan is a wallet that cannot split (WalletV3.TooBig), not a
+        // wallet with no list files: pruning against it would wipe every list and
+        // chunk confirmation this board has (T-2124 app review, 5). The real
+        // pruning, for every board, happens in [write].
+        fun keep(k: String) = !SyncAsset.isListOrChunkKey(k) || live.isEmpty() || k in live
+        val withIntent = cur.copy(
             queued = LinkedHashSet(queue.queuedItems),
-            fullQuality = LinkedHashSet(queue.fullQualityItems),
-            errors = LinkedHashMap(queue.errors)))
+            fullQuality = LinkedHashSet(queue.fullQualityItems))
+        writeState(withIntent.withLedger(queue.board, BoardLedger(
+            LinkedHashMap(queue.confirmed.filterKeys(::keep)),
+            LinkedHashMap(queue.errors.filterKeys(::keep)))))
     }
 
     fun setQueued(itemId: String, queued: Boolean) {
@@ -313,7 +403,7 @@ class WalletStore(
      * when it is the name the document already has: a write would bump `walletVersion`
      * and make the card stale for nothing.
      */
-    fun rename(itemId: String, title: String): Wallet {
+    fun rename(itemId: String, title: String): Wallet = synchronized(WRITE_LOCK) {
         val current = load()
         val at = current.items.indexOfFirst { it.id == itemId }
         if (at < 0) return current
@@ -348,7 +438,7 @@ class WalletStore(
         return ""
     }
 
-    fun setGrey(itemId: String, grey: Boolean): Wallet {
+    fun setGrey(itemId: String, grey: Boolean): Wallet = synchronized(WRITE_LOCK) {
         val current = load()
         val at = current.items.indexOfFirst { it.id == itemId }
         if (at < 0) return current
@@ -398,7 +488,8 @@ class WalletStore(
     }
 
     /**
-     * Write the manifest. Atomic either way.
+     * Write the manifest. Atomic either way. Refused, with nothing written, when the
+     * wallet would not fit the device's manifest v3 files.
      *
      * An encrypted tree keeps **one backup** of the previous good `manifest.enc`
      * (`manifest.bak`, brief section 32's cheap half) and carries **no** cleartext
@@ -407,17 +498,44 @@ class WalletStore(
      * phone. Nothing is ever deleted from the **card**: that is the rider's call
      * ([WalletManifestConflict]).
      */
-    private fun write(wallet: Wallet) {
+    private fun write(wallet: Wallet, files: WalletV3.Files = WalletV3.split(wallet)) {
+        // The device reads its list one file of at most 8 KB at a time, and one
+        // page or one list entry cannot be split across two. So the budget is
+        // enforced here, where content changes, and never first discovered by the
+        // device mid-sync (`docs/tasks/T-2124.md`, "Size budget is enforced where
+        // content changes"). Throws [WalletV3.TooBig] before a byte is written; the
+        // caller tells the rider. Every edit goes through here: import, delete,
+        // reorder, rename, grey. The default argument is that check.
         treeDir.mkdirs()
         val plain = wallet.toManifestJson().toByteArray(Charsets.UTF_8)
         if (!encrypted) {
             writeAtomic(clearManifest, plain)
-            return
+        } else {
+            if (encManifest.isFile) encManifest.copyTo(bakManifest, overwrite = true)
+            writeAtomic(encManifest,
+                WalletCrypto.encryptManifest(requireKey(), plain, wallet.walletVersion))
+            if (clearManifest.isFile) clearManifest.delete()
         }
-        if (encManifest.isFile) encManifest.copyTo(bakManifest, overwrite = true)
-        writeAtomic(encManifest,
-            WalletCrypto.encryptManifest(requireKey(), plain, wallet.walletVersion))
-        if (clearManifest.isFile) clearManifest.delete()
+        pruneListLedgers(files)
+    }
+
+    /**
+     * Drop every board's confirmations of list pages and chunks the wallet no
+     * longer has. Their names are content hashes, so every edit retires some.
+     *
+     * Here, where the content changes, and for **every** board: pruning only when a
+     * board synced left the other boards' ledgers growing, and pruning against a
+     * sync plan wiped them all when the plan was empty (T-2124 app review, 5).
+     * [files] comes from a split that succeeded, so a wallet that cannot split
+     * never reaches this.
+     */
+    private fun pruneListLedgers(files: WalletV3.Files) {
+        val live = HashSet<String>()
+        for ((id, _) in files.lists) live.add(SyncAsset.LIST_PREFIX + id)
+        for ((id, _) in files.chunks) live.add(SyncAsset.CHUNK_PREFIX + id)
+        val cur = loadState()
+        val next = cur.filterLedgers { !SyncAsset.isListOrChunkKey(it) || it in live }
+        if (next != cur) writeState(next)
     }
 
     private fun writeState(state: WalletLocalState) {
@@ -445,6 +563,12 @@ class WalletStore(
     }
 
     companion object {
+        /** One per process: every store over the same files shares it. */
+        private val WRITE_LOCK = Any()
+
+        /** A staging directory older than this belongs to no live import. */
+        private const val STALE_STAGING_MS = 60L * 60 * 1000
+
         /**
          * Atomic write: a `.part` file, flushed to the platter, then renamed over
          * the target. A kill in the middle leaves either the old file or the new
@@ -480,6 +604,56 @@ class FileAssetSink(private val treeDir: File) : AssetSink {
         WalletStore.writeAtomic(File(shard, "$assetId.dat"), dat)
         val side = File(shard, "$assetId.rle")
         if (rle != null) WalletStore.writeAtomic(side, rle) else side.delete()
+    }
+}
+
+/**
+ * Writes assets into a staging directory laid out like a tree, then moves them
+ * into the real tree once the store has accepted the item ([WalletStore.stagingSink]).
+ */
+class StagingAssetSink(private val dir: File) : AssetSink {
+    private val inner = FileAssetSink(dir)
+
+    /** Asset id to "wrote a sidecar", so [commitInto] can drop a stale one. */
+    private val written = LinkedHashMap<String, Boolean>()
+
+    override fun write(assetId: String, dat: ByteArray, rle: ByteArray?) {
+        inner.write(assetId, dat, rle)
+        // The stale sweep reads this directory's time, and files land in shard
+        // subdirectories, which do not move it: a long import must look alive.
+        dir.setLastModified(System.currentTimeMillis())
+        written[assetId] = rle != null
+    }
+
+    /**
+     * Move every staged file into [treeDir]. A rename inside one filesystem, so
+     * each file is replaced whole. A cleartext sidecar left in the tree under an id
+     * now written without one goes, the same rule [FileAssetSink] keeps.
+     */
+    fun commitInto(treeDir: File) {
+        for ((id, hasRle) in written) {
+            val shard = WalletFormat.shardOf(id)
+            val to = File(treeDir, shard)
+            to.mkdirs()
+            move(File(File(dir, shard), "$id.dat"), File(to, "$id.dat"))
+            val side = File(to, "$id.rle")
+            if (hasRle) move(File(File(dir, shard), "$id.rle"), side) else side.delete()
+        }
+        written.clear()
+    }
+
+    /** Throw away whatever was staged and not committed. */
+    fun discard() {
+        written.clear()
+        dir.deleteRecursively()
+    }
+
+    private fun move(from: File, to: File) {
+        // A staged file that is not there must not cost the tree's copy.
+        if (!from.isFile) throw java.io.IOException("staged file gone: $from")
+        if (from.renameTo(to)) return
+        to.delete()
+        if (!from.renameTo(to)) throw java.io.IOException("cannot move $from to $to")
     }
 }
 
