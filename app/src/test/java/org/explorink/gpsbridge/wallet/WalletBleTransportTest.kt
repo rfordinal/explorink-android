@@ -56,6 +56,8 @@ class WalletBleTransportTest {
 
         /** Report a byte count that is not what arrived. */
         var lieAboutBytes = false
+        /** Appended to the next `OK`, as a root's verdict carries it (T-2124 (a)). */
+        var okTail = ""
 
         /** Every setFastLink call, in order: the fast link's whole life. */
         val fastLink = ArrayList<Boolean>()
@@ -118,7 +120,7 @@ class WalletBleTransportTest {
                         val crc = CRC32().apply { update(onCard) }.value
                         val bytes = if (lieAboutBytes) onCard.size - 1 else onCard.size
                         if (!silent) {
-                            transport.onStatusLine("OK $bytes ${java.lang.Long.toHexString(crc)}")
+                            transport.onStatusLine("OK $bytes ${java.lang.Long.toHexString(crc)}$okTail")
                         }
                     }
                 }
@@ -230,6 +232,18 @@ class WalletBleTransportTest {
         // Nothing is left armed after a clean finish.
         assertTrue(sched.pending.isEmpty())
         assertFalse(t.isBusy)
+    }
+
+    @Test
+    fun the_roots_unsealed_tail_reaches_the_engine() {
+        // The device's list of what it holds unsealed rides the root's OK; a
+        // transport that rebuilt the line from bytes and CRC alone dropped it, and
+        // the board stayed refused for ever (T-2124 (a)).
+        val (recv, _, t) = rig()
+        recv.okTail = " unsealed 01020000000000000000000000000080"
+        val r = send(t, "wallet/index.json", ByteArray(150) { 7 })
+        assertNull(r.failed)
+        assertEquals("01020000000000000000000000000080", WalletSyncQueue.unsealedOf(r.confirmed!!))
     }
 
     @Test

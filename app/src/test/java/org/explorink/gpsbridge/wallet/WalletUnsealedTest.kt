@@ -1,0 +1,262 @@
+package org.explorink.gpsbridge.wallet
+
+import org.explorink.gpsbridge.TransferFrames
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * T-2124's last defect: a board whose card holds files the device will not draw
+ * cannot be repaired from the phone, because nothing ever takes an asset back out
+ * of the ledger. Measured on an X3 on 2026-12-02: ten assets sealed over BLE,
+ * overwritten with the phone's `EWA1` over Wi-Fi minutes later, and every
+ * Bluetooth sync after that sent only the root while the app said "Sent.".
+ *
+ * Two halves, two populations:
+ *  - (c) the phone knows what it overwrote: a Wi-Fi upload drops that asset's
+ *    confirmation from every board ledger ([WalletLocalState.overwrittenByWifi]).
+ *  - (a) the device says what it holds unsealed, in the root's `OK`, and the phone
+ *    drops those confirmations ([WalletSyncQueue.forgetUnsealed]).
+ */
+class WalletUnsealedTest {
+
+    private val boardA = SyncFixtures.BOARD
+    private val boardB = "AA:BB:CC:DD:EE:02"
+    private val wifi = WalletSyncQueue.wifiBoard("192.168.69.142")
+
+    /** Every asset of [store]'s plan confirmed on [board] over [transport] at [atMs]. */
+    private fun confirmAll(store: WalletStore, board: String, transport: String, atMs: Long,
+                           only: (SyncAsset) -> Boolean = { true }): WalletSyncQueue {
+        val q = SyncFixtures.queue(store, full = true, board = board)
+        q.queueAll()
+        for (a in q.plan) if (only(a)) q.confirm(a, transport, atMs)
+        store.saveSyncState(q)
+        return q
+    }
+
+    private fun assets(q: WalletSyncQueue) = q.plan.filter { !it.isManifest }
+
+    // --- (c) the phone invalidates what it overwrote -------------------------
+
+    @Test
+    fun a_wifi_upload_after_a_ble_confirmation_puts_the_asset_back_in_the_plan() {
+        val store = SyncFixtures.store()
+        SyncFixtures.addItem(store, "Passport")
+        val sealed = confirmAll(store, boardA, "ble", 1_000L)
+        val victim = assets(sealed).first()
+
+        // The Wi-Fi run, credited to WIFI:<host> as it must be (T-2124 review 2):
+        // the phone's EWA1 bytes now sit on the card under this id.
+        confirmAll(store, wifi, "wifi", 2_000L, only = { it.key == victim.key })
+
+        // The next Bluetooth sync to that board plans it again, and only it.
+        val next = SyncFixtures.queue(store, full = true, board = boardA)
+        assertFalse("overwritten over Wi-Fi", next.isConfirmed(victim))
+        assertEquals(listOf(victim.key), next.pending().filter { !it.isManifest }.map { it.key })
+        // ...and the first save drops the dead entry from disk, not only from view.
+        store.saveSyncState(next)
+        assertFalse(store.loadState().boards[boardA]!!.confirmed.containsKey(victim.key))
+    }
+
+    @Test
+    fun a_wifi_upload_drops_the_confirmation_on_every_board() {
+        // Nothing says which board's network the phone was on, so every board's
+        // file is presumed overwritten. One resend too many on the board that never
+        // saw that network beats a refused document on the one that did.
+        val store = SyncFixtures.store()
+        SyncFixtures.addItem(store, "Passport")
+        val q = confirmAll(store, boardA, "ble", 1_000L)
+        confirmAll(store, boardB, "ble", 1_500L)
+        val victim = assets(q).first()
+        confirmAll(store, wifi, "wifi", 2_000L, only = { it.key == victim.key })
+
+        for (b in listOf(boardA, boardB)) {
+            assertFalse(b, SyncFixtures.queue(store, board = b).isConfirmed(victim))
+        }
+        // The Wi-Fi ledger itself is left alone: it is the record of what was written.
+        assertTrue(store.loadState().ledgerOf(wifi).confirmed.containsKey(victim.key))
+    }
+
+    @Test
+    fun a_ble_confirmation_after_the_wifi_upload_stands() {
+        // The repair itself: once Bluetooth has sent the file again, the device
+        // sealed it, and the old Wi-Fi record must not undo that for ever.
+        val store = SyncFixtures.store()
+        SyncFixtures.addItem(store, "Passport")
+        val q = confirmAll(store, boardA, "ble", 1_000L)
+        val victim = assets(q).first()
+        confirmAll(store, wifi, "wifi", 2_000L, only = { it.key == victim.key })
+        confirmAll(store, boardA, "ble", 3_000L, only = { it.key == victim.key })
+
+        val next = SyncFixtures.queue(store, full = true, board = boardA)
+        assertTrue(next.isConfirmed(victim))
+        assertTrue(next.pending().none { !it.isManifest })
+    }
+
+    @Test
+    fun a_wifi_confirmation_on_a_board_ledger_never_counts() {
+        // A Bluetooth run switched to Wi-Fi mid-way confirms into the board's own
+        // queue (WalletSyncEngine.useTransport keeps the queue). That file is the
+        // phone's EWA1 on that board just the same.
+        val store = SyncFixtures.store()
+        SyncFixtures.addItem(store, "Passport")
+        val q = SyncFixtures.queue(store, full = true, board = boardA)
+        q.queueAll()
+        val victim = assets(q).first()
+        for (a in q.plan) q.confirm(a, if (a.key == victim.key) "wifi" else "ble", 1_000L)
+        store.saveSyncState(q)
+
+        val next = SyncFixtures.queue(store, full = true, board = boardA)
+        assertFalse(next.isConfirmed(victim))
+        assertTrue(next.isConfirmed(assets(q)[1]))
+    }
+
+    @Test
+    fun the_x3_ledger_of_2026_12_02_heals_on_its_first_read() {
+        // The shape of the failed run's state.json, written by an app that predates
+        // this rule: lists, chunk, root and assets over BLE, then the assets again
+        // under WIFI:<host> a few minutes later. Nothing in it changes; the read does.
+        val store = SyncFixtures.store()
+        SyncFixtures.addItem(store, "Passport")
+        SyncFixtures.addItem(store, "Licence")
+        val q = confirmAll(store, boardA, "ble", 1_796_209_265_292L)
+        val assetKeys = assets(q).map { it.key }.toSet()
+        confirmAll(store, wifi, "wifi", 1_796_209_554_640L, only = { !it.isManifest })
+
+        val next = SyncFixtures.queue(store, full = true, board = boardA)
+        next.resendRoot()
+        val pendingAssets = next.pending().filter { !it.isManifest }.map { it.key }.toSet()
+        assertEquals("every overwritten asset goes again", assetKeys, pendingAssets)
+        assertTrue("the list itself was never overwritten",
+            next.plan.filter { it.isListOrChunk }.all { next.isConfirmed(it) })
+    }
+
+    // --- (a) the device says what it holds unsealed --------------------------
+
+    @Test
+    fun the_bin_is_the_first_byte_low_seven_bits_like_the_firmware() {
+        // The same cases as the firmware's WalletUnsealed.TheBinIsTheFirstByteLowSevenBits.
+        assertEquals(0x0c, WalletSyncQueue.unsealedBin("0c5901686dec30b8"))
+        assertEquals(0x30, WalletSyncQueue.unsealedBin("b02fd1071ca5887f"))
+        assertEquals(0x7f, WalletSyncQueue.unsealedBin("ffffffffffffffff"))
+        assertEquals(0x00, WalletSyncQueue.unsealedBin("80aaaaaaaaaaaaaa"))
+        assertEquals(-1, WalletSyncQueue.unsealedBin(SyncAsset.ROOT_KEY))
+        assertEquals(-1, WalletSyncQueue.unsealedBin("m/45bb8a680b6ee647"))
+    }
+
+    @Test
+    fun the_filter_reads_the_firmwares_own_tail() {
+        // Byte for byte the string WalletUnsealed.TheTailIsByteOrderedLowBitFirst
+        // pins on the device side: bins 0, 9 and 127.
+        val bins = WalletSyncQueue.parseUnsealedFilter("01020000000000000000000000000080")!!
+        assertTrue(bins.test(0))
+        assertTrue(bins.test(9))
+        assertTrue(bins.test(127))
+        assertFalse(bins.test(8))
+        assertFalse(bins.test(1))
+        assertNull(WalletSyncQueue.parseUnsealedFilter("0102"))
+        assertNull(WalletSyncQueue.parseUnsealedFilter("01020000000000000000000000000080ff"))
+    }
+
+    @Test
+    fun the_status_line_carries_the_tail_and_an_old_line_still_parses() {
+        val ok = TransferFrames.parseStatus("OK 150 1a2b3c4d unsealed 01020000000000000000000000000080")
+        assertEquals(TransferFrames.Status.Ok(150, 0x1a2b3c4dL, "01020000000000000000000000000080"), ok)
+        assertEquals(TransferFrames.Status.Ok(150, 0x1a2b3c4dL), TransferFrames.parseStatus("OK 150 1a2b3c4d"))
+        // A tail this app does not know is ignored, never guessed at.
+        assertEquals(TransferFrames.Status.Ok(150, 0x1a2b3c4dL),
+            TransferFrames.parseStatus("OK 150 1a2b3c4d unsealed zz"))
+        assertEquals("01020000000000000000000000000080",
+            WalletSyncQueue.unsealedOf("OK 150 1a2b3c4d unsealed 01020000000000000000000000000080"))
+        assertNull(WalletSyncQueue.unsealedOf("OK 150 1a2b3c4d"))
+    }
+
+    private fun filterFor(vararg keys: String): String {
+        val b = ByteArray(16)
+        for (k in keys) {
+            val bin = WalletSyncQueue.unsealedBin(k)
+            b[bin shr 3] = (b[bin shr 3].toInt() or (1 shl (bin and 7))).toByte()
+        }
+        return b.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    }
+
+    @Test
+    fun forget_unsealed_drops_the_assets_of_a_set_bin_and_nothing_else() {
+        val store = SyncFixtures.store()
+        SyncFixtures.addItem(store, "Passport")
+        SyncFixtures.addItem(store, "Licence")
+        val q = confirmAll(store, boardA, "ble", 1_000L)
+        val victim = assets(q).first()
+        val sharing = assets(q).filter { WalletSyncQueue.unsealedBin(it.key) == WalletSyncQueue.unsealedBin(victim.key) }
+
+        assertEquals(sharing.size, q.forgetUnsealed(filterFor(victim.key)))
+        assertFalse(q.isConfirmed(victim))
+        for (a in q.plan) {
+            if (a in sharing) continue
+            assertTrue("${a.key} untouched", q.isConfirmed(a))
+        }
+        // A malformed filter drops nothing.
+        assertEquals(0, q.forgetUnsealed("not a filter"))
+    }
+
+    @Test
+    fun a_dropped_asset_queues_its_document_again() {
+        // A board whose rider never pressed anything must still get its documents
+        // back: they were on that card, so the rider wanted them there.
+        val store = SyncFixtures.store()
+        val item = SyncFixtures.addItem(store, "Passport")
+        val q = confirmAll(store, boardA, "ble", 1_000L)
+        q.unqueue(item.id)
+        val victim = assets(q).first()
+        q.forgetUnsealed(filterFor(victim.key))
+        assertTrue(item.id in q.queuedItems)
+        assertTrue(victim in q.pending())
+    }
+
+    /** Answers the root with [tail] once, everything else like [SyncFixtures.FakeTransport]. */
+    private class TailTransport(val tail: String) : WalletTransport {
+        override val name = "ble"
+        override val label = "BLE"
+        override val bytesPerSecond = 100_000
+        override val resumesAcrossSessions = false
+        val sent = ArrayList<String>()
+        private var told = false
+        override fun isReady() = true
+        override fun cancel() {}
+        override fun send(job: SendJob, cb: SendCallback) {
+            sent.add(job.relPath)
+            val root = job.relPath.endsWith("index.json")
+            val t = if (root && !told) { told = true; " unsealed $tail" } else ""
+            cb.onConfirmed("OK ${job.bytes.size} 0$t")
+        }
+    }
+
+    @Test
+    fun a_root_verdict_naming_a_bin_resends_its_assets_in_the_same_run() {
+        // The board's whole repair, in one Bluetooth session: the root first, the
+        // device's answer, then the assets it named. Before this the run sent the
+        // root and finished with "everything confirmed".
+        val store = SyncFixtures.store()
+        SyncFixtures.addItem(store, "Passport")
+        val confirmed = confirmAll(store, boardA, "ble", 1_000L)
+        val victim = assets(confirmed).first()
+
+        val q = SyncFixtures.queue(store, full = true, board = boardA)
+        val t = TailTransport(filterFor(victim.key))
+        val e = WalletSyncEngine(SyncFixtures.bytesOf(store), object : WalletSyncEngine.Listener {},
+            persist = { store.saveSyncState(it) }, clock = { 2_000L })
+        e.setQueue(q)
+        e.useTransport(t)
+        e.start()
+
+        val rootPath = q.plan.first { it.isRoot }.relPath
+        assertEquals(rootPath, t.sent.first())
+        assertTrue("the named asset went again", victim.relPath in t.sent)
+        assertTrue(q.isConfirmed(victim))
+        assertTrue(q.pending().isEmpty())
+        // And on disk: the next session starts from a ledger that is true.
+        assertTrue(store.loadState().ledgerOf(boardA).confirmed[victim.key]!!.atMs == 2_000L)
+    }
+}

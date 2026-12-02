@@ -609,9 +609,63 @@ data class WalletLocalState(
     val fullQuality: Set<String> = emptySet(),
     val sourceNames: Map<String, List<String>> = emptyMap(),
 ) {
-    /** [board]'s ledger, empty for an unknown or null board -- never another board's. */
-    fun ledgerOf(board: String?): BoardLedger =
-        board?.let { boards[boardKey(it)] } ?: BoardLedger()
+    /**
+     * [board]'s ledger, empty for an unknown or null board -- never another board's.
+     *
+     * **A board's confirmation stops counting once Wi-Fi wrote the same file after
+     * it** ([overwrittenByWifi]). Applied here, at the one door every reader of a
+     * board's ledger goes through, so the queue, the screens and the next
+     * [WalletStore.saveSyncState] all see the same answer and the dead entry is
+     * gone from disk on the next save.
+     */
+    fun ledgerOf(board: String?): BoardLedger {
+        val key = board?.let { boardKey(it) } ?: return BoardLedger()
+        val l = boards[key] ?: return BoardLedger()
+        if (key.startsWith(WalletSyncQueue.WIFI_BOARD_PREFIX)) return l
+        val gone = overwrittenByWifi(l)
+        if (gone.isEmpty()) return l
+        return BoardLedger(l.confirmed.filterKeys { it !in gone }, l.errors)
+    }
+
+    /**
+     * The keys of [l] a Wi-Fi upload made untrue (T-2124, half (c)).
+     *
+     * `/upload` writes the phone's own `EWA1` bytes over whatever the card held,
+     * and the device draws only what it sealed itself (T-2103's card rule). Wi-Fi
+     * is credited to `WIFI:<host>`, never to a board, because nothing says which
+     * board's network it was ([WalletSyncQueue.wifiBoard]) -- so the only safe
+     * reading is that it overwrote that file on **every** board, and every board
+     * confirmation older than it is dropped. A board that never saw that network
+     * pays one resend of the file over Bluetooth; the board that did gets its
+     * documents back. This is what the X3 needed on 2026-12-02: ten assets sealed
+     * over BLE, overwritten over Wi-Fi a few minutes later, and the BLE sync after
+     * that sent only the root.
+     *
+     * A confirmation whose own transport is `wifi` is dropped too: a Bluetooth
+     * run switched to Wi-Fi mid-way confirms into the board's queue, and that file
+     * is the phone's `EWA1` on that board just the same.
+     *
+     * Both rules rest on what the ledger already stores (transport and time), so a
+     * ledger written by an app that predates them heals on its first read.
+     */
+    fun overwrittenByWifi(l: BoardLedger): Set<String> {
+        val out = HashSet<String>()
+        for ((k, c) in l.confirmed) {
+            if (c.transport == UNSEALED_TRANSPORT) {
+                out.add(k)
+                continue
+            }
+            for ((other, ol) in boards) {
+                if (!other.startsWith(WalletSyncQueue.WIFI_BOARD_PREFIX)) continue
+                val w = ol.confirmed[k] ?: continue
+                if (w.atMs >= c.atMs) {
+                    out.add(k)
+                    break
+                }
+            }
+        }
+        return out
+    }
 
     /**
      * The board a screen should show states for: the connected one, else the one
@@ -659,6 +713,15 @@ data class WalletLocalState(
     }
 
     companion object {
+        /**
+         * The transport whose confirmation does **not** mean the device sealed the
+         * file: `/upload` writes past the sealer, the BLE channel feeds it
+         * (`docs/wallet-format.md`, "The wallet goes over Bluetooth only").
+         * Named rather than "anything but ble", so a test double or a later sealing
+         * pipe is not dropped by default.
+         */
+        const val UNSEALED_TRANSPORT = "wifi"
+
         /** 3: the ledger is per board (T-2124). */
         const val VERSION = 3
 

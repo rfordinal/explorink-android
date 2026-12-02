@@ -148,10 +148,13 @@ class WalletStoreTest {
         val q = store.syncQueue("aa:bb:cc:dd:ee:01")
         q.queueAll()
         val a = q.plan.first { it.isRoot }
-        q.confirm(a, "wifi", 1234L)
+        // "ble": a board ledger holds Bluetooth confirmations only. A "wifi" one there
+        // is the phone's EWA1 on that card and is not read back (T-2124 (c),
+        // WalletLocalState.overwrittenByWifi).
+        q.confirm(a, "ble", 1234L)
         store.saveSyncState(q)
         val ledger = store.loadState().ledgerOf("AA:BB:CC:DD:EE:01")
-        assertEquals("wifi", ledger.confirmed[SyncAsset.ROOT_KEY]?.transport)
+        assertEquals("ble", ledger.confirmed[SyncAsset.ROOT_KEY]?.transport)
         assertEquals(a.sha256, ledger.confirmed[SyncAsset.ROOT_KEY]?.sha256)
         assertEquals("AA:BB:CC:DD:EE:01", store.loadState().lastBoard)
 
@@ -159,7 +162,7 @@ class WalletStoreTest {
         // the generator would write.
         val text = File(store.treeDir, "manifest.json").readText()
         assertFalse(text.contains("confirmed"))
-        assertFalse(text.contains("wifi"))
+        assertFalse(text.contains("\"transport\""))
     }
 
     @Test

@@ -147,7 +147,13 @@ object TransferFrames {
         data class Ready(val totalLen: Int) : Status()
 
         /** `OK <bytes> <crc32hex>` -- landed, CRC verified, renamed into place. */
-        data class Ok(val bytes: Int, val crc32: Long) : Status()
+        /**
+         * [unsealed] is the 32-hex filter a wallet root's `OK` carries when the card
+         * holds files the phone has to send again (firmware `WalletUnsealed.h`,
+         * T-2124). Null on every other `OK`, and on a root from a firmware that
+         * never says it.
+         */
+        data class Ok(val bytes: Int, val crc32: Long, val unsealed: String? = null) : Status()
 
         /** `ERR <reason>` -- terminal for that transfer; the device already cleaned up. */
         data class Err(val reason: String) : Status()
@@ -155,6 +161,8 @@ object TransferFrames {
         /** Anything else. Logged, never acted on -- guessing at an unknown verdict is worse. */
         data class Unknown(val line: String) : Status()
     }
+
+    private val UNSEALED_FILTER = Regex("[0-9a-f]{32}")
 
     fun parseStatus(line: String): Status {
         val t = line.trim()
@@ -166,7 +174,13 @@ object TransferFrames {
                 val parts = t.removePrefix("OK ").trim().split(' ')
                 val bytes = parts.getOrNull(0)?.toIntOrNull()
                 val crc = parts.getOrNull(1)?.toLongOrNull(16)
-                if (bytes != null && crc != null) Status.Ok(bytes, crc) else Status.Unknown(t)
+                // Extra fields are read only if they are the one this app knows; an
+                // older app reads the first two and ignores the rest, which is why the
+                // device could add a tail at all.
+                val unsealed = if (parts.getOrNull(2) == "unsealed") {
+                    parts.getOrNull(3)?.takeIf { UNSEALED_FILTER.matches(it) }
+                } else null
+                if (bytes != null && crc != null) Status.Ok(bytes, crc, unsealed) else Status.Unknown(t)
             }
 
             t.startsWith("ERR ") -> Status.Err(t.removePrefix("ERR ").trim())

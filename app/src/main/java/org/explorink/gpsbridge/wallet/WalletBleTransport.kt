@@ -203,7 +203,10 @@ class WalletBleTransport(
                 generation++
                 clearTimeout()
                 reset()
-                c?.onConfirmed("OK ${s.bytes} ${java.lang.Long.toHexString(s.crc32)}")
+                // The tail goes through to the engine: a root's verdict can carry the
+                // device's list of what it holds unsealed (WalletSyncQueue.forgetUnsealed).
+                val tail = s.unsealed?.let { " unsealed $it" } ?: ""
+                c?.onConfirmed("OK ${s.bytes} ${java.lang.Long.toHexString(s.crc32)}$tail")
             }
 
             is TransferFrames.Status.Err -> fail("ERR ${s.reason}", retryable = true)
