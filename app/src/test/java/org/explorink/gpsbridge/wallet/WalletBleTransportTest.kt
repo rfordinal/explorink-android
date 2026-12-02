@@ -247,6 +247,17 @@ class WalletBleTransportTest {
     }
 
     @Test
+    fun an_unreadable_unsealed_tail_confirms_and_passes_nothing_on() {
+        // The file did land; only the report is unreadable. It is logged, never
+        // handed on as a filter.
+        val (recv, _, t) = rig()
+        recv.okTail = " unsealed zz"
+        val r = send(t, "wallet/index.json", ByteArray(150) { 7 })
+        assertNull(r.failed)
+        assertNull(WalletSyncQueue.unsealedOf(r.confirmed!!))
+    }
+
+    @Test
     fun a_crc_that_does_not_match_confirms_nothing() {
         val (recv, _, t) = rig()
         recv.corrupt = true

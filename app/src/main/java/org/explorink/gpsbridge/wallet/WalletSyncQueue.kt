@@ -143,7 +143,8 @@ class WalletSyncQueue(
 
     // --- the ledger --------------------------------------------------------
 
-    fun isConfirmed(a: SyncAsset): Boolean = ledger[a.key]?.sha256 == a.sha256
+    fun isConfirmed(a: SyncAsset): Boolean =
+        ledger[a.key]?.let { it.sha256 == a.sha256 && it.transport != UNSEALED_MARK } ?: false
 
     /** Still to go out in this session: unconfirmed, or the root while [rootDue]. */
     private fun needsSend(a: SyncAsset): Boolean = !isConfirmed(a) || (a.isRoot && rootDue)
@@ -219,23 +220,48 @@ class WalletSyncQueue(
      * A bin is coarse on purpose: 128 bins fit one 63-character status line
      * whatever the card holds. A good asset that shares a bin with a bad one goes
      * once more, gets sealed again, and the next session's filter no longer has
-     * the bin. Its item is queued again: it was on that card, so the rider wanted
-     * it there, and a dropped confirmation that is never resent would only move
-     * the lie from "synced" to "not on the device".
+     * the bin.
      *
-     * Returns how many confirmations were dropped. A malformed filter drops none.
+     * **The queue is not touched.** Only what the rider still wants is resent; an
+     * item they unqueued (`WalletItemActivity`, "cancel this send") stays
+     * unqueued, and re-queueing it here undid that choice (T-2124 review, app 1).
+     *
+     * **Converging.** A bin stays set for as long as a file the device names is
+     * bad, and a file this phone does not send -- a deferred 1:1 level, an
+     * unqueued document -- stays bad (T-2124 review: firmware 1, app 2). Dropping
+     * the good wanted assets of that bin in every session would resend them for
+     * ever. So a confirmation of an asset this phone will not send is not
+     * dropped but **marked** ([UNSEALED_MARK]): it no longer counts as delivered,
+     * and it records that this board's card holds a bad file in that bin. The next
+     * report that sets the bin finds the mark and leaves the bin's Bluetooth-sealed
+     * assets alone. Two sessions, then quiet. A real bad wanted file that shares a
+     * bin with a marked one is masked until the marked document is sent or
+     * removed; the mark goes when the asset is confirmed again.
+     *
+     * Returns how many confirmations were dropped or marked. A malformed filter
+     * changes nothing.
      */
     fun forgetUnsealed(filterHex: String): Int {
         val bits = parseUnsealedFilter(filterHex) ?: return 0
+        val inBins = plan.filter { !it.isManifest && unsealedBin(it.key).let { b -> b >= 0 && bits.test(b) } }
+        // Bins an earlier report already pinned on a file this phone will not send
+        // (see "Converging" above), read before this report marks anything.
+        val explained = inBins.filter { ledger[it.key]?.transport == UNSEALED_MARK }
+            .mapTo(HashSet()) { unsealedBin(it.key) }
         var dropped = 0
-        for (a in plan) {
-            if (a.isManifest) continue
-            val bin = unsealedBin(a.key)
-            if (bin < 0 || !bits.test(bin)) continue
-            if (ledger.remove(a.key) != null) {
-                dropped++
-                a.itemId?.let { wanted.add(it) }
+        for (a in inBins) {
+            val e = ledger[a.key] ?: continue
+            if (e.transport == UNSEALED_MARK) continue
+            when {
+                // On the card, maybe the bad file, and not something this phone
+                // sends: remembered, and no longer counted as delivered.
+                !isWanted(a) -> ledger[a.key] = e.copy(transport = UNSEALED_MARK)
+                // The bin is already explained by a file the phone will not send;
+                // this one was sealed over Bluetooth and is left alone.
+                unsealedBin(a.key) in explained -> continue
+                else -> ledger.remove(a.key)
             }
+            dropped++
         }
         return dropped
     }
@@ -524,6 +550,14 @@ class WalletSyncQueue(
          */
         fun wifiBoard(host: String): String = WIFI_BOARD_PREFIX + host
 
+        /**
+         * The transport of a ledger entry that is **not** a confirmation: the
+         * device reported this asset's bin unsealed and this phone does not send
+         * the asset ([forgetUnsealed], "Converging"). Kept so the next report of the
+         * same bin is explained; never counted as delivered ([isConfirmed]).
+         */
+        const val UNSEALED_MARK = "unsealed"
+
         /** Ledger key prefix of a Wi-Fi run that knows no board. */
         const val WIFI_BOARD_PREFIX = "WIFI:"
 
@@ -539,17 +573,20 @@ class WalletSyncQueue(
 
         /** 32 hex digits, byte by byte, bin `b` at bit `b & 7` of byte `b >> 3`. */
         fun parseUnsealedFilter(hex: String): UnsealedBins? {
+            val hex = hex.lowercase()
             if (!FILTER.matches(hex)) return null
             return UnsealedBins(ByteArray(16) { i -> hex.substring(2 * i, 2 * i + 2).toInt(16).toByte() })
         }
 
         /** The filter off a root verdict, `OK <bytes> <crc> unsealed <32 hex>`, or null. */
         fun unsealedOf(detail: String): String? {
-            val parts = detail.trim().split(' ')
+            val parts = detail.trim().split(WHITESPACE)
             val i = parts.indexOf("unsealed")
             if (i < 0) return null
-            return parts.getOrNull(i + 1)?.takeIf { FILTER.matches(it) }
+            return parts.getOrNull(i + 1)?.lowercase()?.takeIf { FILTER.matches(it) }
         }
+
+        private val WHITESPACE = Regex("\\s+")
 
         private val ASSET_ID = Regex("[0-9a-fA-F]{16}")
         private val FILTER = Regex("[0-9a-f]{32}")

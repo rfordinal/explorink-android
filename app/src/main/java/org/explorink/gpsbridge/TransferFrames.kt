@@ -163,6 +163,10 @@ object TransferFrames {
     }
 
     private val UNSEALED_FILTER = Regex("[0-9a-f]{32}")
+    private val WHITESPACE = Regex("\\s+")
+
+    /** [Status.Ok.unsealed] when the device said "unsealed" and the filter did not read. */
+    const val UNSEALED_UNREADABLE = "unreadable"
 
     fun parseStatus(line: String): Status {
         val t = line.trim()
@@ -171,14 +175,18 @@ object TransferFrames {
                 ?.let { Status.Ready(it) } ?: Status.Unknown(t)
 
             t.startsWith("OK ") -> {
-                val parts = t.removePrefix("OK ").trim().split(' ')
+                val parts = t.removePrefix("OK ").trim().split(WHITESPACE)
                 val bytes = parts.getOrNull(0)?.toIntOrNull()
                 val crc = parts.getOrNull(1)?.toLongOrNull(16)
                 // Extra fields are read only if they are the one this app knows; an
                 // older app reads the first two and ignores the rest, which is why the
-                // device could add a tail at all.
+                // device could add a tail at all. A tail that says "unsealed" and
+                // carries no filter this app can read is kept as UNREADABLE rather
+                // than dropped: dropping it silently is the "Sent." bug again, so
+                // the transport logs it (T-2124 review, app 5).
                 val unsealed = if (parts.getOrNull(2) == "unsealed") {
-                    parts.getOrNull(3)?.takeIf { UNSEALED_FILTER.matches(it) }
+                    parts.getOrNull(3)?.lowercase()?.takeIf { UNSEALED_FILTER.matches(it) }
+                        ?: UNSEALED_UNREADABLE
                 } else null
                 if (bytes != null && crc != null) Status.Ok(bytes, crc, unsealed) else Status.Unknown(t)
             }

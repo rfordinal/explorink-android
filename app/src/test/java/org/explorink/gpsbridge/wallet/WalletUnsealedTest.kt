@@ -165,9 +165,20 @@ class WalletUnsealedTest {
         val ok = TransferFrames.parseStatus("OK 150 1a2b3c4d unsealed 01020000000000000000000000000080")
         assertEquals(TransferFrames.Status.Ok(150, 0x1a2b3c4dL, "01020000000000000000000000000080"), ok)
         assertEquals(TransferFrames.Status.Ok(150, 0x1a2b3c4dL), TransferFrames.parseStatus("OK 150 1a2b3c4d"))
-        // A tail this app does not know is ignored, never guessed at.
-        assertEquals(TransferFrames.Status.Ok(150, 0x1a2b3c4dL),
+        // A tail that says "unsealed" and does not read is kept as unreadable, so
+        // the transport can log it; it is never guessed at.
+        assertEquals(TransferFrames.Status.Ok(150, 0x1a2b3c4dL, TransferFrames.UNSEALED_UNREADABLE),
             TransferFrames.parseStatus("OK 150 1a2b3c4d unsealed zz"))
+        // Any other tail is ignored, as an older app ignores this one.
+        assertEquals(TransferFrames.Status.Ok(150, 0x1a2b3c4dL),
+            TransferFrames.parseStatus("OK 150 1a2b3c4d later 0102"))
+        // Upper case and a doubled space read the same filter.
+        assertEquals(TransferFrames.Status.Ok(150, 0x1a2b3c4dL, "01020000000000000000000000000080"),
+            TransferFrames.parseStatus("OK 150 1a2b3c4d  unsealed 01020000000000000000000000000080".uppercase()
+                .replace("UNSEALED", "unsealed").replace("OK", "OK")))
+        assertEquals("01020000000000000000000000000080",
+            WalletSyncQueue.unsealedOf("OK 150 1a2b3c4d  unsealed 01020000000000000000000000000080".uppercase()
+                .replace("UNSEALED", "unsealed")))
         assertEquals("01020000000000000000000000000080",
             WalletSyncQueue.unsealedOf("OK 150 1a2b3c4d unsealed 01020000000000000000000000000080"))
         assertNull(WalletSyncQueue.unsealedOf("OK 150 1a2b3c4d"))
@@ -202,17 +213,97 @@ class WalletUnsealedTest {
     }
 
     @Test
-    fun a_dropped_asset_queues_its_document_again() {
-        // A board whose rider never pressed anything must still get its documents
-        // back: they were on that card, so the rider wanted them there.
+    fun a_dropped_asset_leaves_the_riders_queue_alone() {
+        // Unqueue is the rider cancelling a send (WalletItemActivity). The device's
+        // report drops the confirmation -- the document reads as not on the device,
+        // which is true -- and must not put the document back in the queue.
         val store = SyncFixtures.store()
         val item = SyncFixtures.addItem(store, "Passport")
         val q = confirmAll(store, boardA, "ble", 1_000L)
         q.unqueue(item.id)
         val victim = assets(q).first()
+        assertEquals(1, q.forgetUnsealed(filterFor(victim.key)))
+        assertFalse(item.id in q.queuedItems)
+        assertFalse(q.isConfirmed(victim))
+        assertFalse(victim in q.pending())
+    }
+
+    @Test
+    fun a_queued_dropped_asset_is_pending_again() {
+        val store = SyncFixtures.store()
+        SyncFixtures.addItem(store, "Passport")
+        val q = confirmAll(store, boardA, "ble", 1_000L)
+        val victim = assets(q).first()
         q.forgetUnsealed(filterFor(victim.key))
-        assertTrue(item.id in q.queuedItems)
         assertTrue(victim in q.pending())
+    }
+
+    // --- converging: a bad file the phone will not send -----------------------
+
+    /** Two assets of one item in one bin (0x0c): a wanted FIT, a deferred 1:1. */
+    private fun sharedBinQueue(confirmed: Map<String, ConfirmedAsset>): WalletSyncQueue {
+        fun a(key: String, cls: SyncClass, order: Long) = SyncAsset(key, "item1", "p0", cls,
+            "wallet/${key.take(2)}/$key.dat", 100, "sha-$key", order)
+        val plan = listOf(a("0c00000000000001", SyncClass.FIT, 1), a("8c00000000000002", SyncClass.ONE_TO_ONE, 2))
+        return WalletSyncQueue(plan, confirmed, queued = setOf("item1"), board = boardA)
+    }
+
+    private fun ble(key: String, at: Long) = ConfirmedAsset("sha-$key", 100, "ble", at)
+
+    @Test
+    fun a_bad_file_the_phone_will_not_send_stops_costing_resends_after_one_session() {
+        // The deferred 1:1 level is on the card as EWA1 (an old Wi-Fi run). The
+        // phone will not send it, so the device keeps naming its bin -- and its
+        // good FIT neighbour in that bin was resent in every session, for ever
+        // (T-2124 review, firmware 1).
+        val filter = filterFor("0c00000000000001")
+        val q = sharedBinQueue(mapOf(
+            "0c00000000000001" to ble("0c00000000000001", 1L),
+            "8c00000000000002" to ble("8c00000000000002", 1L)))
+        val fit = q.plan[0]
+        val oneToOne = q.plan[1]
+
+        // Session 1: both leave the delivered count, the FIT goes again.
+        assertEquals(2, q.forgetUnsealed(filter))
+        assertEquals(listOf(fit), q.pending())
+        assertFalse(q.isConfirmed(oneToOne))
+        assertEquals(WalletSyncQueue.UNSEALED_MARK, q.confirmed[oneToOne.key]?.transport)
+        q.confirm(fit, "ble", 2L)
+
+        // Session 2: the same report. The mark explains the bin; nothing is resent.
+        assertEquals(0, q.forgetUnsealed(filter))
+        assertTrue(q.isConfirmed(fit))
+        assertTrue(q.pending().isEmpty())
+    }
+
+    @Test
+    fun the_mark_survives_a_save_and_goes_when_the_file_is_sent() {
+        val store = SyncFixtures.store()
+        SyncFixtures.addItem(store, "Passport")
+        val q = confirmAll(store, boardA, "ble", 1_000L)
+        val deferred = q.plan.first { it.cls.deferred }
+        q.deferFullQuality(deferred.itemId!!)
+        q.forgetUnsealed(filterFor(deferred.key))
+        store.saveSyncState(q)
+
+        val again = SyncFixtures.queue(store, board = boardA)
+        assertEquals(WalletSyncQueue.UNSEALED_MARK, again.confirmed[deferred.key]?.transport)
+        assertFalse(again.isConfirmed(deferred))
+        // The rider asks for full quality: it is pending, and its confirmation
+        // replaces the mark.
+        again.requestFullQuality(deferred.itemId!!)
+        assertTrue(deferred in again.pending())
+        again.confirm(deferred, "ble", 3_000L)
+        assertTrue(again.isConfirmed(deferred))
+    }
+
+    @Test
+    fun a_marked_bin_without_a_wanted_neighbour_confirmed_still_drops_nothing_twice() {
+        // A report with no mark yet drops; a later one with the mark in place does
+        // not touch a fresh Bluetooth confirmation, and a malformed one changes nothing.
+        val q = sharedBinQueue(mapOf("8c00000000000002" to ble("8c00000000000002", 1L)))
+        assertEquals(1, q.forgetUnsealed(filterFor("0c00000000000001")))
+        assertEquals(0, q.forgetUnsealed("zz"))
     }
 
     /** Answers the root with [tail] once, everything else like [SyncFixtures.FakeTransport]. */
