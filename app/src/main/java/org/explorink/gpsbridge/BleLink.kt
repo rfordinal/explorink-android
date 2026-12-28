@@ -94,8 +94,10 @@ class BleLink(
          * (`BlePositionServer.cpp`, `bleDeviceNameForActiveBoard()`). An X4, an
          * X3 and a LilyGo T5S3 each advertise their own name instead of all
          * claiming to be an X4, so this is an allow-list rather than one exact
-         * string -- adding a board on the firmware side means adding its name
-         * here in the same change.
+         * string. A board missing here is still found, by [SERVICE_UUID]: the
+         * scan has a filter for it and the pairing dialog uses nothing else.
+         * The name only adds an exact-match filter, so add it with the board,
+         * but do not read its absence as "the app cannot connect".
          */
         val KNOWN_DEVICE_NAMES: Set<String> = setOf(
             "XteinkX4Map",
