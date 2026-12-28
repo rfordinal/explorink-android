@@ -101,6 +101,7 @@ class BleLink(
             "XteinkX4Map",
             "XteinkX3Map",
             "XteinkX4ProMap",
+            "XteinkX4CMap", // X4 Classic
             "LilyGoT5S3Map",
             "ExplorInkMap", // fallback name for a board the firmware doesn't recognise
         )
