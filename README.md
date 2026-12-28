@@ -26,8 +26,9 @@ phone's GPS and that device:
 0. Starts itself when the rider opens the map screen on the paired device.
    The OS watches for that device over a companion association and wakes this
    app, with the app swiped away and nothing tapped.
-1. Scans for a BLE device advertising one of five known names (an X4, X3,
-   X4 Pro or LilyGo T5S3, or a generic fallback -- `BleLink.KNOWN_DEVICE_NAMES`),
+1. Scans for a BLE device advertising one of six known names (an X4, X3,
+   X4 Pro, X4 Classic or LilyGo T5S3, or a generic fallback --
+   `BleLink.KNOWN_DEVICE_NAMES`), or the map service UUID,
    connects, no pairing.
 2. Sends the phone's GPS position to the device over BLE whenever the
    position has actually moved meaningfully — a distance-driven send policy,
